@@ -1,0 +1,108 @@
+/**
+ * Security Rules Adversarial Verification Matrix (Dirty Dozen)
+ * Run against Firebase Emulator Suite when testing locally with @firebase/rules-unit-testing.
+ */
+
+export const DIRTY_DOZEN_PAYLOADS = [
+  {
+    name: '1. Unauthenticated read on private rooms',
+    operation: 'get',
+    path: '/rooms/room_2',
+    auth: null,
+    expected: 'PERMISSION_DENIED',
+  },
+  {
+    name: '2. Unauthenticated list on archive PII documents',
+    operation: 'list',
+    path: '/archive',
+    auth: null,
+    expected: 'PERMISSION_DENIED',
+  },
+  {
+    name: '3. Unverified email attempting admin registration',
+    operation: 'create',
+    path: '/admins/unverified_uid',
+    auth: { uid: 'unverified_uid', email: 'owner@hotel.example', email_verified: false },
+    payload: { uid: 'unverified_uid', email: 'owner@hotel.example', createdAt: 'SERVER_TIMESTAMP' },
+    expected: 'PERMISSION_DENIED',
+  },
+  {
+    name: '4. Shadow role field in user profile',
+    operation: 'create',
+    path: '/users/user_1',
+    auth: { uid: 'user_1', email: 'user1@example.com', email_verified: true },
+    payload: {
+      uid: 'user_1',
+      email: 'user1@example.com',
+      displayName: 'User 1',
+      role: 'ADMIN',
+      createdAt: 'SERVER_TIMESTAMP',
+      updatedAt: 'SERVER_TIMESTAMP',
+    },
+    expected: 'PERMISSION_DENIED',
+  },
+  {
+    name: '5. Shadow field on room update',
+    operation: 'update',
+    path: '/rooms/room_2',
+    auth: { uid: 'staff_1', email: 'staff@hotel.com', email_verified: true },
+    payload: { status: 'مشغولة', hackedFlag: true, updatedAt: 'SERVER_TIMESTAMP' },
+    expected: 'PERMISSION_DENIED',
+  },
+  {
+    name: '6. Staff attempting to mutate room structural number/rowIndex',
+    operation: 'update',
+    path: '/rooms/room_2',
+    auth: { uid: 'staff_1', email: 'staff@hotel.com', email_verified: true },
+    payload: { number: '999', updatedAt: 'SERVER_TIMESTAMP' },
+    expected: 'PERMISSION_DENIED',
+  },
+  {
+    name: '7. Forged ownerUid on hotel_config/public create',
+    operation: 'create',
+    path: '/hotel_config/public',
+    auth: { uid: 'attacker_uid', email: 'attacker@example.com', email_verified: true },
+    payload: { ownerUid: 'victim_uid', hotelName: 'Fake Hotel' },
+    expected: 'PERMISSION_DENIED',
+  },
+  {
+    name: '8. Client-forged timestamp on archive document create',
+    operation: 'create',
+    path: '/archive/arc_1',
+    auth: { uid: 'owner_uid', email: 'owner@hotel.example', email_verified: true },
+    payload: { id: 'arc_1', roomNumber: '101', createdAt: '2020-01-01T00:00:00Z' },
+    expected: 'PERMISSION_DENIED',
+  },
+  {
+    name: '9. Immutable createdAt modification on user profile update',
+    operation: 'update',
+    path: '/users/user_1',
+    auth: { uid: 'user_1', email: 'user1@example.com', email_verified: true },
+    payload: { createdAt: '2020-01-01T00:00:00Z', updatedAt: 'SERVER_TIMESTAMP' },
+    expected: 'PERMISSION_DENIED',
+  },
+  {
+    name: '10. Oversized / invalid document ID poisoning',
+    operation: 'create',
+    path: `/rooms/${'x'.repeat(200)}`,
+    auth: { uid: 'owner_uid', email: 'owner@hotel.example', email_verified: true },
+    payload: { id: 'x'.repeat(200) },
+    expected: 'PERMISSION_DENIED',
+  },
+  {
+    name: '11. Oversized notes string exceeding boundary limit',
+    operation: 'update',
+    path: '/rooms/room_2',
+    auth: { uid: 'owner_uid', email: 'owner@hotel.example', email_verified: true },
+    payload: { notes: 'A'.repeat(2000), updatedAt: 'SERVER_TIMESTAMP' },
+    expected: 'PERMISSION_DENIED',
+  },
+  {
+    name: '12. Unscoped public_rooms list query without isAvailable filter',
+    operation: 'list',
+    path: '/public_rooms',
+    query: 'unfiltered',
+    auth: null,
+    expected: 'PERMISSION_DENIED',
+  },
+] as const;
