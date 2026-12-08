@@ -1,0 +1,12 @@
+[
+  {
+    "relation": ["delegate_permission/common.handle_all_urls"],
+    "target": {
+      "namespace": "android_app",
+      "package_name": "com.rtm.hotel",
+      "sha256_cert_fingerprints": [
+        "20:F1:BB:08:58:7C:B9:90:FC:2C:C1:AD:C4:6E:80:62:98:56:EE:D9:DC:F0:7C:7F:18:0C:22:45:F5:E6:AD:BD"
+      ]
+    }
+  }
+]
