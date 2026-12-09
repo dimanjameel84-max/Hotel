@@ -1,0 +1,586 @@
+import React, { useState } from 'react';
+import {
+  AlertTriangle,
+  Building2,
+  Check,
+  CheckCircle2,
+  Download,
+  Globe,
+  Moon,
+  Palette,
+  ShieldCheck,
+  Sun,
+  Waves,
+  X,
+} from 'lucide-react';
+import { useOnlineStatus, usePWAInstall } from '../hooks/usePWA';
+import { LANGUAGE_OPTIONS, useI18n } from '../lib/i18n';
+import {
+  getEffectiveLogoSrc,
+  PROGRAM_ICON_URL,
+  PROGRAM_SUPPORT_PHONE_DISPLAY,
+} from '../lib/utils';
+import type { ColorTheme, HotelBrandInfo } from '../types';
+
+export const HotelLogo: React.FC<{
+  src?: string;
+  alt: string;
+  className?: string;
+  animated?: boolean;
+}> = ({ src, alt, className = 'hotel-logo-img', animated = false }) => {
+  const [imgSrc, setImgSrc] = useState<string>(src || PROGRAM_ICON_URL);
+  const [failed, setFailed] = useState(false);
+
+  React.useEffect(() => {
+    setImgSrc(src || PROGRAM_ICON_URL);
+    setFailed(false);
+  }, [src]);
+
+  if (failed) {
+    return (
+      <div className="inline-flex items-center justify-center rounded-2xl bg-slate-900 text-amber-400 p-4 border border-amber-500/30 shadow-sm">
+        <Building2 className="w-8 h-8" />
+      </div>
+    );
+  }
+
+  return (
+    <img
+      src={imgSrc}
+      alt={alt}
+      referrerPolicy="no-referrer"
+      onError={() => {
+        if (imgSrc !== PROGRAM_ICON_URL) {
+          setImgSrc(PROGRAM_ICON_URL);
+        } else {
+          setFailed(true);
+        }
+      }}
+      className={animated ? `hotel-logo-img ${className}` : `object-contain mx-auto rounded-xl ${className}`}
+    />
+  );
+};
+
+export const ProgramIconImg: React.FC<{
+  brand?: Partial<HotelBrandInfo> | null;
+  className?: string;
+}> = ({ className = 'program-footer-icon' }) => {
+  const [src, setSrc] = useState<string>(PROGRAM_ICON_URL);
+
+  return (
+    <img
+      src={src}
+      alt="rTm"
+      referrerPolicy="no-referrer"
+      onError={() => {
+        if ((src as string) !== '/pwa-192x192.png') setSrc('/pwa-192x192.png');
+      }}
+      className={className}
+    />
+  );
+};
+
+export const OfflineIndicator: React.FC = () => {
+  const isOnline = useOnlineStatus();
+  const { t } = useI18n();
+  if (isOnline) return null;
+
+  return (
+    <div className="fixed bottom-20 md:bottom-4 end-4 z-50 flex items-center gap-2 rounded-xl bg-amber-600 px-3.5 py-2 text-xs font-bold text-white shadow-lg">
+      <span className="h-2 w-2 rounded-full bg-white animate-pulse" />
+      <span>{t.offlineBanner}</span>
+    </div>
+  );
+};
+
+export const PWAInstallControl: React.FC<{
+  hotelName: string;
+  brand?: Partial<HotelBrandInfo> | null;
+}> = ({ hotelName, brand }) => {
+  const { isInstallable, isInstalled, isIOS, install } = usePWAInstall();
+  const { t } = useI18n();
+  const [showModal, setShowModal] = useState(false);
+
+  if (isInstalled) return null;
+
+  const isAndroid = typeof navigator !== 'undefined' && /android/i.test(navigator.userAgent);
+  const deviceLabel = isIOS
+    ? 'iPhone / iPad'
+    : isAndroid
+      ? t.pwaAndroidLabel
+      : t.pwaDesktopLabel;
+
+  const handleClick = async () => {
+    if (isInstallable) {
+      const ok = await install();
+      if (ok) return;
+    }
+    setShowModal(true);
+  };
+
+  return (
+    <>
+      <button
+        type="button"
+        onClick={handleClick}
+        className="btn install-desktop-btn px-3 py-2 text-xs min-h-[38px] whitespace-nowrap shrink-0"
+      >
+        <Download className="w-4 h-4" />
+        <span>{t.pwaInstallBtn}</span>
+      </button>
+
+      {showModal && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 backdrop-blur-xs p-4"
+          onClick={() => setShowModal(false)}
+        >
+          <div
+            className="w-full max-w-md rounded-[18px] bg-[var(--app-surface)] text-[var(--theme-text-main)] border border-[var(--theme-border-soft)] shadow-2xl overflow-hidden"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-center justify-between px-5 py-4 bg-[#0f172a] text-white">
+              <h5 className="font-bold text-base mb-0">{t.pwaInstallModalTitle}</h5>
+              <button
+                type="button"
+                onClick={() => setShowModal(false)}
+                className="w-8 h-8 rounded-lg bg-white/15 border border-white/30 text-white font-extrabold flex items-center justify-center cursor-pointer"
+                aria-label={t.close}
+              >
+                ×
+              </button>
+            </div>
+            <div className="p-5 text-center space-y-3 text-sm">
+              <div className="flex justify-center">
+                <ProgramIconImg
+                  brand={brand}
+                  className="w-[76px] h-[76px] rounded-[18px] object-cover bg-[#0f172a] border-2 border-[#38bdf8] shadow-[0_6px_16px_rgba(14,165,233,0.28)]"
+                />
+              </div>
+              <h6 className="font-bold text-base text-[var(--theme-accent-primary)] mb-1">
+                {hotelName || t.defaultBrandTitle}
+              </h6>
+              <div>
+                <span className="inline-block px-3 py-1 rounded-lg text-xs font-bold bg-blue-600 text-white">
+                  {deviceLabel}
+                </span>
+              </div>
+              <p className="text-xs text-[var(--theme-text-muted)]">{t.pwaModalLead}</p>
+
+              <div className="text-start hotel-subtle-box p-3 text-xs font-semibold leading-relaxed">
+                {isIOS ? (
+                  <ol className="list-decimal list-inside space-y-1.5">
+                    <li>{t.pwaIosStep1}</li>
+                    <li>{t.pwaIosStep2}</li>
+                    <li>{t.pwaIosStep3}</li>
+                  </ol>
+                ) : (
+                  <ol className="list-decimal list-inside space-y-1.5">
+                    <li>
+                      <strong>{t.pwaAndroidChromeTitle}</strong> {t.pwaAndroidChromeStep}
+                    </li>
+                    <li>
+                      <strong>{t.pwaDesktopTitle}</strong> {t.pwaDesktopStep}
+                    </li>
+                  </ol>
+                )}
+              </div>
+
+              <div className="flex justify-center gap-2 pt-2 flex-wrap">
+                {isInstallable && (
+                  <button
+                    type="button"
+                    onClick={async () => {
+                      await install();
+                      setShowModal(false);
+                    }}
+                    className="btn-grad-success px-5 py-2.5 text-xs"
+                  >
+                    {t.pwaInstallConfirm}
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={() => setShowModal(false)}
+                  className="btn-grad-secondary px-5 py-2.5 text-xs"
+                >
+                  {t.close}
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
+    </>
+  );
+};
+
+const LanguageFlagIcon: React.FC<{ langId: import('../lib/i18n').AppLanguage }> = ({ langId }) => {
+  if (langId === 'ar') {
+    return (
+      <svg
+        viewBox="0 0 36 24"
+        className="w-7 h-[19px] rounded-[4px] border border-black/15 shadow-xs shrink-0"
+        aria-hidden="true"
+      >
+        <rect width="36" height="8" y="0" fill="#CE1126" />
+        <rect width="36" height="8" y="8" fill="#FFFFFF" />
+        <rect width="36" height="8" y="16" fill="#111111" />
+        <g fill="#007A3D">
+          <rect x="11" y="10.2" width="1.4" height="3.6" rx="0.5" />
+          <rect x="13.5" y="10.2" width="1.4" height="3.6" rx="0.5" />
+          <rect x="16" y="10.2" width="1.4" height="3.6" rx="0.5" />
+          <rect x="19" y="10.2" width="1.4" height="3.6" rx="0.5" />
+          <rect x="21.5" y="10.2" width="3.5" height="1.3" rx="0.5" />
+          <rect x="21.5" y="12.5" width="3.5" height="1.3" rx="0.5" />
+        </g>
+      </svg>
+    );
+  }
+  if (langId === 'en') {
+    return (
+      <svg
+        viewBox="0 0 36 24"
+        className="w-7 h-[19px] rounded-[4px] border border-black/15 shadow-xs shrink-0"
+        aria-hidden="true"
+      >
+        <rect width="36" height="24" fill="#012169" />
+        <path d="M0 0L36 24M36 0L0 24" stroke="#FFFFFF" strokeWidth="4.6" />
+        <path d="M0 0L36 24M36 0L0 24" stroke="#C8102E" strokeWidth="2.4" />
+        <path d="M18 0V24M0 12H36" stroke="#FFFFFF" strokeWidth="7" />
+        <path d="M18 0V24M0 12H36" stroke="#C8102E" strokeWidth="4" />
+      </svg>
+    );
+  }
+  // Kurdistan Region of Iraq flag for ckb & kmr
+  return (
+    <svg
+      viewBox="0 0 36 24"
+      className="w-7 h-[19px] rounded-[4px] border border-black/15 shadow-xs shrink-0"
+      aria-hidden="true"
+    >
+      <rect width="36" height="8" y="0" fill="#ED2024" />
+      <rect width="36" height="8" y="8" fill="#FFFFFF" />
+      <rect width="36" height="8" y="16" fill="#278E43" />
+      <g transform="translate(18 12)" fill="#FEBD11">
+        {Array.from({ length: 21 }).map((_, idx) => (
+          <polygon
+            key={idx}
+            points="0,-5.4 0.65,-2.3 -0.65,-2.3"
+            transform={`rotate(${(idx * 360) / 21})`}
+          />
+        ))}
+        <circle r="2.55" />
+      </g>
+    </svg>
+  );
+};
+
+export const LanguageSwitcherButton: React.FC = () => {
+  const { lang, setLang, t } = useI18n();
+  const [open, setOpen] = useState(false);
+
+  const labelByLang: Record<import('../lib/i18n').AppLanguage, string> = {
+    ar: t.langOptionAr,
+    en: t.langOptionEn,
+    ckb: t.langOptionCkb,
+    kmr: t.langOptionKmr,
+  };
+
+  return (
+    <>
+      <button
+        type="button"
+        onClick={() => setOpen(true)}
+        className="btn bg-white/15 hover:bg-white/25 border border-white/25 rounded-xl text-white w-[38px] h-[38px] p-0 shrink-0 inline-flex items-center justify-center transition cursor-pointer"
+        aria-label={t.languageModalTitle}
+        title={t.languageModalTitle}
+      >
+        <Globe className="w-4 h-4" />
+      </button>
+
+      {open && (
+        <div
+          className="fixed inset-0 z-[80] flex items-center justify-center bg-black/55 backdrop-blur-xs p-4"
+          onClick={() => setOpen(false)}
+        >
+          <div className="hotel-theme-modal-box max-w-xs w-full" onClick={(e) => e.stopPropagation()}>
+            <div className="flex items-center justify-between px-4 py-3.5 border-b border-[var(--theme-border-soft)] font-extrabold text-sm text-[var(--theme-text-main)]">
+              <span className="inline-flex items-center gap-2">
+                <Globe className="w-4 h-4 text-[var(--theme-accent-primary)]" />
+                <span>{t.languageModalTitle}</span>
+              </span>
+              <button
+                type="button"
+                onClick={() => setOpen(false)}
+                className="w-7 h-7 rounded-lg hover:bg-black/10 dark:hover:bg-white/10 inline-flex items-center justify-center cursor-pointer text-[var(--theme-text-main)] transition"
+                aria-label={t.close}
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            <div className="p-3.5 flex flex-col gap-2">
+              {LANGUAGE_OPTIONS.map((opt) => {
+                const active = lang === opt.id;
+                return (
+                  <button
+                    key={opt.id}
+                    type="button"
+                    onClick={() => {
+                      setLang(opt.id);
+                      setOpen(false);
+                    }}
+                    className={`w-full flex items-center justify-between px-3.5 py-2.5 rounded-xl border text-sm font-extrabold cursor-pointer transition text-start ${
+                      active
+                        ? 'border-blue-600 bg-blue-50/90 text-slate-900 dark:border-slate-400 dark:bg-[#2b2f36] dark:text-white shadow-xs'
+                        : 'border-[var(--theme-border-soft)] bg-[var(--theme-surface-light)] text-[var(--theme-text-main)] hover:border-blue-400/70'
+                    }`}
+                  >
+                    <span className="inline-flex items-center gap-3 min-w-0">
+                      <LanguageFlagIcon langId={opt.id} />
+                      <span className="truncate">{labelByLang[opt.id]}</span>
+                    </span>
+                    <span className="w-4 flex items-center justify-center text-blue-600 dark:text-sky-400 shrink-0">
+                      {active ? <Check className="w-4 h-4" /> : null}
+                    </span>
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+        </div>
+      )}
+    </>
+  );
+};
+
+export const DocumentLangSelector: React.FC<{
+  value: import('../lib/i18n').AppLanguage;
+  onChange: (lang: import('../lib/i18n').AppLanguage) => void;
+  compact?: boolean;
+}> = ({ value, onChange, compact = false }) => {
+  const { t } = useI18n();
+  return (
+    <div
+      className={`rounded-xl border border-[var(--theme-border-soft)] bg-[var(--app-surface-subtle)] ${
+        compact ? 'px-2.5 py-1.5' : 'px-3 py-2'
+      } flex flex-wrap items-center justify-between gap-2 text-xs`}
+    >
+      <span className="inline-flex items-center gap-1.5 font-extrabold text-[var(--theme-text-muted)] shrink-0">
+        <Globe className="w-3.5 h-3.5 text-[var(--theme-accent-primary)]" />
+        <span>{t.docLangLabel}</span>
+      </span>
+      <div className="grid grid-cols-4 gap-1 flex-1 min-w-[200px] sm:flex-initial">
+        {LANGUAGE_OPTIONS.map((opt) => {
+          const active = value === opt.id;
+          const shortTitle =
+            opt.id === 'ar'
+              ? 'عربي'
+              : opt.id === 'en'
+                ? 'English'
+                : opt.id === 'ckb'
+                  ? 'سۆرانی'
+                  : 'بادینی';
+          return (
+            <button
+              key={opt.id}
+              type="button"
+              onClick={() => onChange(opt.id)}
+              className={`px-2 py-1.5 rounded-lg text-[11px] font-extrabold cursor-pointer transition whitespace-nowrap ${
+                active
+                  ? 'btn-grad-primary text-white shadow-xs'
+                  : 'bg-[var(--app-surface)] text-[var(--theme-text-main)] border border-[var(--theme-border-soft)] hover:border-blue-500/60'
+              }`}
+            >
+              {shortTitle}
+            </button>
+          );
+        })}
+      </div>
+    </div>
+  );
+};
+
+export const ThemeSwitcherButton: React.FC<{
+  theme: ColorTheme;
+  onChange: (t: ColorTheme) => void;
+}> = ({ theme, onChange }) => {
+  const { t } = useI18n();
+  const [open, setOpen] = useState(false);
+
+  const items: Array<{ key: ColorTheme; label: string; icon: React.ReactNode; swatch: string }> = [
+    {
+      key: 'navy',
+      label: t.themeClassicShort,
+      icon: <Waves className="w-4 h-4 text-blue-600 dark:text-sky-400" />,
+      swatch: 'bg-blue-600',
+    },
+    {
+      key: 'warm',
+      label: t.themeWarmShort,
+      icon: <Sun className="w-4 h-4 text-amber-500" />,
+      swatch: 'bg-amber-500',
+    },
+    {
+      key: 'dark',
+      label: t.themeDarkShort,
+      icon: <Moon className="w-4 h-4 text-slate-600 dark:text-slate-300" />,
+      swatch: 'bg-slate-800',
+    },
+  ];
+
+  return (
+    <>
+      <button
+        type="button"
+        onClick={() => setOpen(true)}
+        aria-label={t.themeAriaLabel}
+        title={t.themeModalTitle}
+        className="btn bg-white/15 hover:bg-white/25 border border-white/25 rounded-xl text-white w-[38px] h-[38px] p-0 shrink-0 inline-flex items-center justify-center transition cursor-pointer"
+      >
+        <Palette className="w-4 h-4" />
+      </button>
+
+      {open && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/55 backdrop-blur-xs p-4"
+          onClick={() => setOpen(false)}
+        >
+          <div className="hotel-theme-modal-box" onClick={(e) => e.stopPropagation()}>
+            <div className="flex items-center justify-between px-4 py-3.5 border-b border-[var(--theme-border-soft)] font-extrabold text-sm">
+              <span className="inline-flex items-center gap-2">
+                <Palette className="w-4 h-4 text-[var(--theme-accent-primary)]" />
+                <span>{t.themeModalTitle}</span>
+              </span>
+              <button
+                type="button"
+                onClick={() => setOpen(false)}
+                className="w-7 h-7 rounded-lg hover:bg-black/10 dark:hover:bg-white/10 inline-flex items-center justify-center cursor-pointer transition"
+                aria-label={t.close}
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            <div className="p-4 flex flex-col gap-2">
+              {items.map((it) => {
+                const active = theme === it.key;
+                return (
+                  <button
+                    key={it.key}
+                    type="button"
+                    onClick={() => {
+                      onChange(it.key);
+                      setOpen(false);
+                    }}
+                    className={`w-full flex items-center justify-between px-3.5 py-2.5 rounded-xl border text-sm font-extrabold cursor-pointer transition ${
+                      active
+                        ? 'border-blue-600 bg-blue-50/90 text-slate-900 dark:border-slate-400 dark:bg-[#2b2f36] dark:text-white shadow-xs'
+                        : 'border-[var(--theme-border-soft)] bg-[var(--theme-surface-light)] text-[var(--theme-text-main)] hover:border-blue-400/70'
+                    }`}
+                  >
+                    <span className="inline-flex items-center gap-2.5">
+                      {it.icon}
+                      <span>{it.label}</span>
+                    </span>
+                    <span className="inline-flex items-center gap-2">
+                      <span className={`w-2.5 h-2.5 rounded-sm ${it.swatch}`} />
+                      <span className="w-4 flex items-center justify-center text-blue-600 dark:text-sky-400">
+                        {active ? <Check className="w-4 h-4" /> : null}
+                      </span>
+                    </span>
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+        </div>
+      )}
+    </>
+  );
+};
+
+export const HeaderLangAndThemeControls: React.FC<{
+  theme: ColorTheme;
+  onThemeChange: (t: ColorTheme) => void;
+  showTheme?: boolean;
+}> = ({ theme, onThemeChange, showTheme = true }) => (
+  <div className="inline-flex items-center gap-1.5 shrink-0">
+    <LanguageSwitcherButton />
+    {showTheme && <ThemeSwitcherButton theme={theme} onChange={onThemeChange} />}
+  </div>
+);
+
+export interface AlertState {
+  open: boolean;
+  title: string;
+  message: string;
+  tone: 'info' | 'success' | 'warn' | 'error';
+  onClose?: () => void;
+}
+
+export const AlertModal: React.FC<{
+  alert: AlertState;
+  onDismiss: () => void;
+}> = ({ alert, onDismiss }) => {
+  const { t } = useI18n();
+  if (!alert.open) return null;
+
+  const toneConfig = {
+    success: {
+      icon: <CheckCircle2 className="w-9 h-9 text-emerald-500 mx-auto" />,
+      titleColor: 'text-emerald-600 dark:text-emerald-400',
+    },
+    warn: {
+      icon: <AlertTriangle className="w-9 h-9 text-amber-500 mx-auto" />,
+      titleColor: 'text-amber-600 dark:text-amber-400',
+    },
+    error: {
+      icon: <AlertTriangle className="w-9 h-9 text-rose-500 mx-auto" />,
+      titleColor: 'text-rose-600 dark:text-rose-400',
+    },
+    info: {
+      icon: <ShieldCheck className="w-9 h-9 text-[var(--theme-accent-primary)] mx-auto" />,
+      titleColor: 'text-[var(--theme-accent-primary)]',
+    },
+  }[alert.tone];
+
+  return (
+    <div
+      className="fixed inset-0 z-[75] flex items-center justify-center bg-black/55 backdrop-blur-xs p-4"
+      onClick={onDismiss}
+    >
+      <div
+        className="w-full max-w-sm rounded-[18px] bg-[var(--app-surface)] text-[var(--theme-text-main)] border border-[var(--theme-border-soft)] p-6 text-center shadow-2xl"
+        onClick={(e) => e.stopPropagation()}
+      >
+        <div className="mb-2">{toneConfig.icon}</div>
+        <h5 className={`text-base font-extrabold mb-2 ${toneConfig.titleColor}`}>{alert.title}</h5>
+        <p className="text-sm text-[var(--theme-text-muted)] mb-5 leading-relaxed">{alert.message}</p>
+        <button
+          type="button"
+          onClick={onDismiss}
+          className="btn-grad-primary px-8 py-2.5 text-sm min-h-[42px]"
+        >
+          {t.ok}
+        </button>
+      </div>
+    </div>
+  );
+};
+
+export const SystemFooter: React.FC<{
+  brand?: Partial<HotelBrandInfo> | null;
+}> = ({ brand }) => (
+  <footer className="text-center py-4 mt-4 border-t border-[var(--theme-border-soft)] text-[var(--theme-text-muted)] text-xs">
+    <div className="mb-1 flex items-center justify-center gap-2">
+      <ProgramIconImg
+        brand={brand}
+        className="program-footer-icon w-[30px] h-[30px]"
+      />
+    </div>
+    <span className="text-[var(--theme-text-muted)] font-mono-nums font-bold">
+      {PROGRAM_SUPPORT_PHONE_DISPLAY}
+    </span>
+  </footer>
+);
+
+export { X, getEffectiveLogoSrc };

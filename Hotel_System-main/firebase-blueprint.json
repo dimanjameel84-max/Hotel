@@ -1,0 +1,459 @@
+{
+  "entities": {
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "Private operator profile isolated per Firebase Auth UID and linked to their active hotel.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "email": {
+          "type": "string",
+          "format": "email",
+          "maxLength": 160
+        },
+        "displayName": {
+          "type": "string",
+          "maxLength": 120
+        },
+        "hotelId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^(|[a-zA-Z0-9_\\-]+)$"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["uid", "email", "displayName", "hotelId", "createdAt", "updatedAt"]
+    },
+    "HotelRoot": {
+      "title": "HotelRoot",
+      "description": "Root multi-tenant hotel record storing ownership identity without exposing owner PII.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "ownerUid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "hotelName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 100
+        },
+        "isSetup": {
+          "type": "boolean"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["id", "ownerUid", "hotelName", "isSetup", "createdAt", "updatedAt"]
+    },
+    "HotelStaffMember": {
+      "title": "HotelStaffMember",
+      "description": "Additional Google account authorized by the hotel owner to access hotel operations.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "email": {
+          "type": "string",
+          "format": "email",
+          "maxLength": 160
+        },
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80
+        },
+        "addedBy": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["uid", "email", "name", "addedBy", "createdAt"]
+    },
+    "HotelPublicConfig": {
+      "title": "HotelPublicConfig",
+      "description": "Publicly visible hotel showcase, setup flag, and non-sensitive business contact info.",
+      "type": "object",
+      "properties": {
+        "isSetup": { "type": "boolean" },
+        "isExpired": { "type": "boolean" },
+        "isActivated": { "type": "boolean" },
+        "expiryMessage": { "type": "string", "maxLength": 300 },
+        "hotelName": { "type": "string", "minLength": 1, "maxLength": 100 },
+        "hotelPhone": { "type": "string", "maxLength": 30 },
+        "hotelPhone1": { "type": "string", "maxLength": 30 },
+        "hotelPhone2": { "type": "string", "maxLength": 30 },
+        "hotelPhone3": { "type": "string", "maxLength": 30 },
+        "hotelAddress": { "type": "string", "maxLength": 250 },
+        "hotelEmail": { "type": "string", "maxLength": 160 },
+        "hotelMapUrl": { "type": "string", "maxLength": 800 },
+        "hotelLogo": { "type": "string", "maxLength": 800 },
+        "hotelBarcode": { "type": "string", "maxLength": 800 },
+        "hotelLocationQr": { "type": "string", "maxLength": 30000 },
+        "carouselTexts": { "type": "array" },
+        "carouselImages": { "type": "array" },
+        "employeeNames": { "type": "array" },
+        "ownerUid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "nextRowCounter": { "type": "integer" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "isSetup",
+        "isExpired",
+        "isActivated",
+        "expiryMessage",
+        "hotelName",
+        "hotelPhone",
+        "hotelPhone1",
+        "hotelPhone2",
+        "hotelPhone3",
+        "hotelAddress",
+        "hotelEmail",
+        "hotelMapUrl",
+        "hotelLogo",
+        "hotelBarcode",
+        "hotelLocationQr",
+        "carouselTexts",
+        "carouselImages",
+        "employeeNames",
+        "ownerUid",
+        "nextRowCounter",
+        "updatedAt"
+      ]
+    },
+    "HotelPrivateConfig": {
+      "title": "HotelPrivateConfig",
+      "description": "Protected hotel security hashes, license configuration, and TWA Play Store metadata.",
+      "type": "object",
+      "properties": {
+        "adminPasswordHash": { "type": "string", "minLength": 10, "maxLength": 300 },
+        "devPasswordHash": { "type": "string", "maxLength": 300 },
+        "licenseActive": { "type": "boolean" },
+        "licenseExpiryDate": { "type": "string", "maxLength": 20 },
+        "playConfig": { "type": "object" },
+        "ownerUid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "adminPasswordHash",
+        "devPasswordHash",
+        "licenseActive",
+        "licenseExpiryDate",
+        "playConfig",
+        "ownerUid",
+        "updatedAt"
+      ]
+    },
+    "EmployeeAccount": {
+      "title": "EmployeeAccount",
+      "description": "Reception employee account with hashed PIN for staff role verification.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "name": { "type": "string", "minLength": 1, "maxLength": 60 },
+        "passwordHash": { "type": "string", "minLength": 10, "maxLength": 300 },
+        "ownerUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "name", "passwordHash", "ownerUid", "createdAt", "updatedAt"]
+    },
+    "PublicRoom": {
+      "title": "PublicRoom",
+      "description": "Publicly visible available room summary without any guest PII or pricing.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "rowIndex": { "type": "integer" },
+        "number": { "type": "string", "minLength": 1, "maxLength": 30 },
+        "type": { "type": "string", "minLength": 1, "maxLength": 40 },
+        "beds": { "type": "string", "minLength": 1, "maxLength": 20 },
+        "status": { "type": "string", "enum": ["متاحة", "مشغولة", "تحت التنظيف", "تحت الصيانة"] },
+        "isAvailable": { "type": "boolean" },
+        "hasBooking": { "type": "boolean" },
+        "images": { "type": "array" },
+        "ownerUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "rowIndex", "number", "type", "beds", "status", "isAvailable", "hasBooking", "images", "ownerUid", "updatedAt"]
+    },
+    "Room": {
+      "title": "Room",
+      "description": "Full operational hotel room record including active guest stay and advance reservation.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "rowIndex": { "type": "integer" },
+        "number": { "type": "string", "minLength": 1, "maxLength": 30 },
+        "type": { "type": "string", "minLength": 1, "maxLength": 40 },
+        "beds": { "type": "string", "minLength": 1, "maxLength": 20 },
+        "status": { "type": "string", "enum": ["متاحة", "مشغولة", "تحت التنظيف", "تحت الصيانة"] },
+        "fromDate": { "type": "string", "maxLength": 20 },
+        "toDate": { "type": "string", "maxLength": 20 },
+        "guestName": { "type": "string", "maxLength": 120 },
+        "companyName": { "type": "string", "maxLength": 120 },
+        "phone": { "type": "string", "maxLength": 30 },
+        "nights": { "type": "string", "maxLength": 15 },
+        "guestsCount": { "type": "string", "maxLength": 15 },
+        "price": { "type": "string", "maxLength": 20 },
+        "discountPercent": { "type": "string", "maxLength": 20 },
+        "discountAmount": { "type": "string", "maxLength": 20 },
+        "totalAmount": { "type": "string", "maxLength": 20 },
+        "groupPersonPrice": { "type": "string", "maxLength": 20 },
+        "paidAmount": { "type": "string", "maxLength": 20 },
+        "remainingAmount": { "type": "string", "maxLength": 20 },
+        "notes": { "type": "string", "maxLength": 600 },
+        "paymentMethod": { "type": "string", "maxLength": 30 },
+        "lastModifiedBy": { "type": "string", "maxLength": 500 },
+        "images": { "type": "array" },
+        "hasBooking": { "type": "boolean" },
+        "bookingStatus": { "type": "string", "maxLength": 30 },
+        "bookingFrom": { "type": "string", "maxLength": 20 },
+        "bookingTo": { "type": "string", "maxLength": 20 },
+        "bookingCustomer": { "type": "string", "maxLength": 120 },
+        "bookingPhone": { "type": "string", "maxLength": 30 },
+        "bookingPrice": { "type": "string", "maxLength": 20 },
+        "bookingBy": { "type": "string", "maxLength": 200 },
+        "bookingPayment": { "type": "string", "maxLength": 30 },
+        "bookingDeposit": { "type": "string", "maxLength": 20 },
+        "ownerUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "id",
+        "rowIndex",
+        "number",
+        "type",
+        "beds",
+        "status",
+        "fromDate",
+        "toDate",
+        "guestName",
+        "companyName",
+        "phone",
+        "nights",
+        "guestsCount",
+        "price",
+        "discountPercent",
+        "discountAmount",
+        "totalAmount",
+        "groupPersonPrice",
+        "paidAmount",
+        "remainingAmount",
+        "notes",
+        "paymentMethod",
+        "lastModifiedBy",
+        "images",
+        "hasBooking",
+        "bookingStatus",
+        "bookingFrom",
+        "bookingTo",
+        "bookingCustomer",
+        "bookingPhone",
+        "bookingPrice",
+        "bookingBy",
+        "bookingPayment",
+        "bookingDeposit",
+        "ownerUid",
+        "updatedAt"
+      ]
+    },
+    "ArchiveEntry": {
+      "title": "ArchiveEntry",
+      "description": "Completed stay checkout financial archive entry.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "roomNumber": { "type": "string", "minLength": 1, "maxLength": 30 },
+        "roomType": { "type": "string", "maxLength": 40 },
+        "beds": { "type": "string", "maxLength": 20 },
+        "fromDate": { "type": "string", "maxLength": 20 },
+        "toDate": { "type": "string", "maxLength": 20 },
+        "guestName": { "type": "string", "maxLength": 120 },
+        "companyName": { "type": "string", "maxLength": 120 },
+        "phone": { "type": "string", "maxLength": 30 },
+        "nights": { "type": "integer" },
+        "guestsCount": { "type": "integer" },
+        "groupPersonPrice": { "type": "number" },
+        "price": { "type": "number" },
+        "discountPercent": { "type": "number" },
+        "discountAmount": { "type": "number" },
+        "totalAmount": { "type": "number" },
+        "paidAmount": { "type": "number" },
+        "remainingAmount": { "type": "number" },
+        "paymentMethod": { "type": "string", "maxLength": 40 },
+        "notes": { "type": "string", "maxLength": 700 },
+        "lastModifiedBy": { "type": "string", "maxLength": 500 },
+        "checkedOutBy": { "type": "string", "maxLength": 200 },
+        "totalDisplay": { "type": "string", "maxLength": 40 },
+        "checkoutDay": { "type": "string", "maxLength": 20 },
+        "ownerUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "id",
+        "roomNumber",
+        "roomType",
+        "beds",
+        "fromDate",
+        "toDate",
+        "guestName",
+        "companyName",
+        "phone",
+        "nights",
+        "guestsCount",
+        "groupPersonPrice",
+        "price",
+        "discountPercent",
+        "discountAmount",
+        "totalAmount",
+        "paidAmount",
+        "remainingAmount",
+        "paymentMethod",
+        "notes",
+        "lastModifiedBy",
+        "checkedOutBy",
+        "totalDisplay",
+        "checkoutDay",
+        "ownerUid",
+        "createdAt"
+      ]
+    },
+    "HotelMedia": {
+      "title": "HotelMedia",
+      "description": "Isolated compressed media document referenced by ID to keep main operational docs compact.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "scope": { "type": "string", "enum": ["public", "private"] },
+        "dataUrl": { "type": "string", "minLength": 1, "maxLength": 400000 },
+        "ownerUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "scope", "dataUrl", "ownerUid", "createdAt"]
+    },
+    "AuditLog": {
+      "title": "AuditLog",
+      "description": "Immutable operation tracking log entry for hotel checkin, extend, checkout, and booking activities.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "action": { "type": "string", "minLength": 1, "maxLength": 60 },
+        "category": { "type": "string", "enum": ["checkin", "extend", "checkout", "booking"] },
+        "actorName": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "actorRole": { "type": "string", "enum": ["ADMIN", "EMP"] },
+        "actorUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "target": { "type": "string", "maxLength": 120 },
+        "details": { "type": "string", "maxLength": 600 },
+        "timestampDisplay": { "type": "string", "maxLength": 40 },
+        "ownerUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "id",
+        "action",
+        "category",
+        "actorName",
+        "actorRole",
+        "actorUid",
+        "target",
+        "details",
+        "timestampDisplay",
+        "ownerUid",
+        "createdAt"
+      ]
+    }
+  },
+  "firestore": {
+    "/users/{uid}": {
+      "schema": { "$ref": "#/entities/UserProfile" },
+      "description": "Private authenticated operator profiles with bound hotelId."
+    },
+    "/hotels/{hotelId}": {
+      "schema": { "$ref": "#/entities/HotelRoot" },
+      "description": "Multi-tenant hotel tenant root document keyed by owner UID."
+    },
+    "/hotels/{hotelId}/hotel_staff/{uid}": {
+      "schema": { "$ref": "#/entities/HotelStaffMember" },
+      "description": "Google accounts authorized by a hotel owner to operate that tenant."
+    },
+    "/hotels/{hotelId}/config/public": {
+      "schema": { "$ref": "#/entities/HotelPublicConfig" },
+      "description": "Publicly readable tenant showcase, setup flag, and contact details."
+    },
+    "/hotels/{hotelId}/config/private": {
+      "schema": { "$ref": "#/entities/HotelPrivateConfig" },
+      "description": "Protected tenant credentials, license state, and Play Store TWA configuration."
+    },
+    "/hotels/{hotelId}/employees/{empId}": {
+      "schema": { "$ref": "#/entities/EmployeeAccount" },
+      "description": "Hotel staff PIN accounts managed by the hotel owner."
+    },
+    "/hotels/{hotelId}/public_rooms/{roomId}": {
+      "schema": { "$ref": "#/entities/PublicRoom" },
+      "description": "Publicly visible available rooms showcase per tenant without guest PII."
+    },
+    "/hotels/{hotelId}/rooms/{roomId}": {
+      "schema": { "$ref": "#/entities/Room" },
+      "description": "Full tenant hotel room operational records accessible only to authorized hotel staff and owner."
+    },
+    "/hotels/{hotelId}/archive/{archiveId}": {
+      "schema": { "$ref": "#/entities/ArchiveEntry" },
+      "description": "Tenant checked-out stay archive for reporting and company group billing."
+    },
+    "/hotels/{hotelId}/hotel_media/{mediaId}": {
+      "schema": { "$ref": "#/entities/HotelMedia" },
+      "description": "Tenant compressed image assets separated by public/private scope."
+    },
+    "/hotels/{hotelId}/audit_logs/{logId}": {
+      "schema": { "$ref": "#/entities/AuditLog" },
+      "description": "Immutable tenant operational audit trail for checkin, extend, checkout, and booking actions readable only by the hotel owner."
+    }
+  }
+}

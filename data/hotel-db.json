@@ -1,0 +1,34 @@
+{
+  "isSetup": false,
+  "hotelName": "",
+  "hotelPhone": "",
+  "hotelPhone1": "",
+  "hotelPhone2": "",
+  "hotelPhone3": "",
+  "hotelAddress": "",
+  "hotelEmail": "",
+  "hotelMapUrl": "",
+  "hotelLogo": "https://i.imgur.com/vunp4Ja.jpeg",
+  "appIcon": "https://i.imgur.com/vunp4Ja.jpeg",
+  "hotelBarcode": "",
+  "hotelLocationQr": "",
+  "adminPasswordHash": "",
+  "devPasswordHash": "",
+  "carouselTexts": [],
+  "carouselImages": [],
+  "employees": [],
+  "rooms": [],
+  "archive": [],
+  "license": {
+    "active": true,
+    "expiryDate": ""
+  },
+  "playConfig": {
+    "packageName": "com.rtm.hotel",
+    "sha256Fingerprints": [],
+    "appName": "rTm لإدارة الفنادق",
+    "shortName": "rTm",
+    "versionName": "1.0.0"
+  },
+  "nextRowCounter": 2
+}
