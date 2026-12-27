@@ -1,5 +1,6 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
+  BellRing,
   ChevronLeft,
   ChevronRight,
   DoorOpen,
@@ -16,10 +17,14 @@ import {
   buildWhatsappDirectUrl,
   buildWhatsappInquiryUrl,
   collectHotelUniquePhones,
+  compareFloors,
+  formatFloorLabel,
   getEffectiveLogoSrc,
   isSafeHttpUrl,
+  normalizeFloorValue,
 } from '../lib/utils';
 import type { PublicRoomData, PublicStateResponse } from '../types';
+import { GuestServicePortal } from './GuestServicePortal';
 import { HotelLogo } from './ShellComponents';
 
 interface Props {
@@ -32,11 +37,15 @@ export const PublicHomeView: React.FC<Props> = ({ publicState, onGoToLogin }) =>
   const [imgIndex, setImgIndex] = useState(0);
   const [txtIndex, setTxtIndex] = useState(0);
   const [showRoomsModal, setShowRoomsModal] = useState(false);
+  const [showGuestService, setShowGuestService] = useState(false);
   const [galleryRoom, setGalleryRoom] = useState<PublicRoomData | null>(null);
   const [galleryIndex, setGalleryIndex] = useState(0);
   const [zoomScale, setZoomScale] = useState(1);
   const [translate, setTranslate] = useState({ x: 0, y: 0 });
+  const [secretLoginRevealed, setSecretLoginRevealed] = useState(false);
+  const [floorFilter, setFloorFilter] = useState('ALL');
 
+  const logoTapRef = useRef({ count: 0, lastAt: 0 });
   const zoomStageRef = useRef<HTMLDivElement | null>(null);
   const zoomImgRef = useRef<HTMLImageElement | null>(null);
   const gestureRef = useRef({
@@ -53,6 +62,43 @@ export const PublicHomeView: React.FC<Props> = ({ publicState, onGoToLogin }) =>
   const images = publicState.carouselImages || [];
   const texts = publicState.carouselTexts || [];
   const availableRooms = (publicState.rooms || []).filter((r) => r.status === 'متاحة');
+  const floorLabels = useMemo(
+    () => ({
+      ground: t.adminFloorGround,
+      mezzanine: t.adminFloorMezzanine,
+      floorPrefix: t.adminFloorPrefix,
+      unassigned: t.adminFloorUnassigned,
+    }),
+    [t.adminFloorGround, t.adminFloorMezzanine, t.adminFloorPrefix, t.adminFloorUnassigned]
+  );
+  const { publicFloorTabs, hasPublicFloors } = useMemo(() => {
+    const map = new Map<string, { key: string; label: string; count: number }>();
+    let anyFloor = false;
+    for (const r of availableRooms) {
+      const f = normalizeFloorValue(r.floor);
+      if (f) anyFloor = true;
+      const key = f || '__UNASSIGNED__';
+      const prev = map.get(key);
+      if (prev) prev.count++;
+      else {
+        map.set(key, {
+          key,
+          label: f ? formatFloorLabel(f, floorLabels) : floorLabels.unassigned,
+          count: 1,
+        });
+      }
+    }
+    const list = Array.from(map.values()).sort((a, b) =>
+      compareFloors(a.key === '__UNASSIGNED__' ? '' : a.key, b.key === '__UNASSIGNED__' ? '' : b.key)
+    );
+    return { publicFloorTabs: anyFloor ? list : [], hasPublicFloors: anyFloor };
+  }, [availableRooms, floorLabels]);
+  const visibleAvailableRooms = useMemo(() => {
+    if (!hasPublicFloors || floorFilter === 'ALL') return availableRooms;
+    return availableRooms.filter(
+      (r) => (normalizeFloorValue(r.floor) || '__UNASSIGNED__') === floorFilter
+    );
+  }, [availableRooms, floorFilter, hasPublicFloors]);
   const phones = collectHotelUniquePhones(publicState);
   const primaryPhone = publicState.hotelPhone || phones[0] || '';
   const whatsappDirectUrl = buildWhatsappDirectUrl(primaryPhone);
@@ -73,6 +119,35 @@ export const PublicHomeView: React.FC<Props> = ({ publicState, onGoToLogin }) =>
     const t = setInterval(() => setTxtIndex((i) => (i + 1) % texts.length), 4500);
     return () => clearInterval(t);
   }, [texts.length]);
+
+  useEffect(() => {
+    setSecretLoginRevealed(false);
+    logoTapRef.current = { count: 0, lastAt: 0 };
+  }, [publicState.hideLoginButton]);
+
+  useEffect(() => {
+    if (publicState.hideServicesButton && showGuestService) {
+      setShowGuestService(false);
+    }
+  }, [publicState.hideServicesButton, showGuestService]);
+
+  const fallbackRoomNumbers = useMemo(
+    () => (publicState.rooms || []).map((r) => r.number),
+    [publicState.rooms]
+  );
+
+  const handleHotelIconTap = () => {
+    if (!publicState.hideLoginButton || secretLoginRevealed) return;
+    const now = Date.now();
+    const prev = logoTapRef.current;
+    const nextCount = now - prev.lastAt <= 1500 ? prev.count + 1 : 1;
+    if (nextCount >= 3) {
+      logoTapRef.current = { count: 0, lastAt: 0 };
+      setSecretLoginRevealed(true);
+    } else {
+      logoTapRef.current = { count: nextCount, lastAt: now };
+    }
+  };
 
   // Apply zoom/pan transform imperatively to avoid inline JSX styles
   useEffect(() => {
@@ -193,7 +268,7 @@ export const PublicHomeView: React.FC<Props> = ({ publicState, onGoToLogin }) =>
       <div className="main-public-showcase text-center">
         {/* C1 Hotel Logo + Welcome Line */}
         <div className="mb-2">
-          <div className="hotel-logo-frame">
+          <div className="hotel-logo-frame" onClick={handleHotelIconTap}>
             <HotelLogo
               src={logoSrc}
               alt={publicState.hotelName || t.publicLogoAlt}
@@ -335,7 +410,7 @@ export const PublicHomeView: React.FC<Props> = ({ publicState, onGoToLogin }) =>
 
         <hr className="my-5 border-[var(--theme-border-soft)]" />
 
-        <div className="max-w-xl mx-auto mb-3">
+        <div className="max-w-xl mx-auto mb-3 space-y-2.5">
           <button
             type="button"
             onClick={() => setShowRoomsModal(true)}
@@ -344,18 +419,31 @@ export const PublicHomeView: React.FC<Props> = ({ publicState, onGoToLogin }) =>
             <DoorOpen className="w-5 h-5" />
             <span>{t.publicAvailableRoomsAndBook}</span>
           </button>
+
+          {publicState.hotelId && !publicState.hideServicesButton && (
+            <button
+              type="button"
+              onClick={() => setShowGuestService(true)}
+              className="w-full btn-grad-primary py-3 px-6 text-sm sm:text-base font-extrabold shadow-sm"
+            >
+              <BellRing className="w-4 h-4" />
+              <span>{t.gsPublicBtn}</span>
+            </button>
+          )}
         </div>
 
-        <div className="text-center mt-3">
-          <button
-            type="button"
-            onClick={onGoToLogin}
-            className="btn-grad-secondary px-4 py-2 text-xs font-bold"
-          >
-            <Shield className="w-4 h-4" />
-            <span>{t.publicStaffLoginBtn}</span>
-          </button>
-        </div>
+        {(!publicState.hideLoginButton || secretLoginRevealed) && (
+          <div className="text-center mt-3">
+            <button
+              type="button"
+              onClick={onGoToLogin}
+              className="btn-grad-secondary px-4 py-2 text-xs font-bold"
+            >
+              <Shield className="w-4 h-4" />
+              <span>{t.publicStaffLoginBtn}</span>
+            </button>
+          </div>
+        )}
       </div>
 
       {/* #publicVisitorModal */}
@@ -385,28 +473,70 @@ export const PublicHomeView: React.FC<Props> = ({ publicState, onGoToLogin }) =>
             <div className="p-4 sm:p-5 overflow-y-auto space-y-3">
               <p className="text-xs text-[var(--theme-text-muted)]">{t.publicAvailableRoomsHint}</p>
 
-              {availableRooms.length === 0 ? (
+              {hasPublicFloors && (
+                <div className="flex items-center gap-1.5 overflow-x-auto pb-1">
+                  <button
+                    type="button"
+                    onClick={() => setFloorFilter('ALL')}
+                    className={`shrink-0 px-3 py-1 rounded-lg text-xs font-extrabold border transition cursor-pointer ${
+                      floorFilter === 'ALL'
+                        ? 'bg-emerald-600 text-white border-emerald-600'
+                        : 'bg-[var(--theme-surface-light)] text-[var(--theme-text-main)] border-[var(--theme-border-soft)]'
+                    }`}
+                  >
+                    {t.adminFloorAll} ({availableRooms.length})
+                  </button>
+                  {publicFloorTabs.map((ft) => {
+                    const active = floorFilter === ft.key;
+                    return (
+                      <button
+                        key={ft.key}
+                        type="button"
+                        onClick={() => setFloorFilter(ft.key)}
+                        className={`shrink-0 px-3 py-1 rounded-lg text-xs font-bold border transition cursor-pointer ${
+                          active
+                            ? 'bg-emerald-600 text-white border-emerald-600'
+                            : 'bg-[var(--theme-surface-light)] text-[var(--theme-text-main)] border-[var(--theme-border-soft)]'
+                        }`}
+                      >
+                        {ft.label} ({ft.count})
+                      </button>
+                    );
+                  })}
+                </div>
+              )}
+
+              {visibleAvailableRooms.length === 0 ? (
                 <div className="text-center py-10 text-sm text-[var(--theme-text-muted)]">
                   {t.publicNoRoomsAvailable}
                 </div>
               ) : (
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 max-h-[450px] overflow-y-auto p-0.5">
-                  {availableRooms.map((room) => (
-                    <div
-                      key={room.id}
-                      className="card-custom p-4 border-2 border-emerald-500/60 space-y-3"
-                    >
-                      <div className="flex items-center justify-between">
-                        <h5 className="font-extrabold text-base text-emerald-700 dark:text-emerald-400 mb-0">
-                          {t.publicRoomUnit} {room.number}
-                        </h5>
-                        <span className="px-2.5 py-0.5 rounded-md text-xs font-bold bg-emerald-600 text-white">
-                          {trStatus(room.status)}
-                        </span>
-                      </div>
-                      <p className="text-xs text-[var(--theme-text-muted)] mb-0">
-                        {trType(room.type)} • {tf('publicBedsCountLabel', { beds: room.beds })}
-                      </p>
+                  {visibleAvailableRooms.map((room) => {
+                    const cleanFloor = normalizeFloorValue(room.floor);
+                    return (
+                      <div
+                        key={room.id}
+                        className="card-custom p-4 border-2 border-emerald-500/60 space-y-3"
+                      >
+                        <div className="flex items-center justify-between gap-2">
+                          <h5 className="font-extrabold text-base text-emerald-700 dark:text-emerald-400 mb-0">
+                            {t.publicRoomUnit} {room.number}
+                          </h5>
+                          <span className="px-2.5 py-0.5 rounded-md text-xs font-bold bg-emerald-600 text-white">
+                            {trStatus(room.status)}
+                          </span>
+                        </div>
+                        <p className="text-xs text-[var(--theme-text-muted)] mb-0 flex flex-wrap items-center gap-1.5">
+                          <span>
+                            {trType(room.type)} • {tf('publicBedsCountLabel', { beds: room.beds })}
+                          </span>
+                          {cleanFloor && (
+                            <span className="inline-block px-1.5 py-0.5 rounded bg-[var(--theme-surface-light)] border border-[var(--theme-border-soft)] text-[10px] font-bold text-[var(--theme-text-main)]">
+                              {formatFloorLabel(cleanFloor, floorLabels)}
+                            </span>
+                          )}
+                        </p>
                       <div className="grid gap-2">
                         <button
                           type="button"
@@ -429,9 +559,10 @@ export const PublicHomeView: React.FC<Props> = ({ publicState, onGoToLogin }) =>
                           <MessageCircle className="w-4 h-4" />
                           <span>{t.publicBookWhatsappBtn}</span>
                         </a>
+                        </div>
                       </div>
-                    </div>
-                  ))}
+                    );
+                  })}
                 </div>
               )}
             </div>
@@ -625,6 +756,16 @@ export const PublicHomeView: React.FC<Props> = ({ publicState, onGoToLogin }) =>
             </div>
           </div>
         </div>
+      )}
+
+      {publicState.hotelId && !publicState.hideServicesButton && (
+        <GuestServicePortal
+          open={showGuestService}
+          hotelId={publicState.hotelId}
+          hotelName={publicState.hotelName || t.defaultHotelName}
+          fallbackRoomNumbers={fallbackRoomNumbers}
+          onClose={() => setShowGuestService(false)}
+        />
       )}
     </div>
   );

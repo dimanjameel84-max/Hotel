@@ -9,7 +9,14 @@ import {
   signOut,
   type User,
 } from 'firebase/auth';
-import { doc, getDocFromServer, getFirestore } from 'firebase/firestore';
+import {
+  doc,
+  getDocFromServer,
+  getFirestore,
+  initializeFirestore,
+  persistentLocalCache,
+  persistentMultipleTabManager,
+} from 'firebase/firestore';
 import firebaseConfig from '../../firebase-applet-config.json';
 
 export const isFirebaseConfigured = Boolean(
@@ -20,9 +27,25 @@ export const isFirebaseConfigured = Boolean(
 );
 
 const app = isFirebaseConfigured ? initializeApp(firebaseConfig) : null;
-export const db = (
-  app ? getFirestore(app, firebaseConfig.firestoreDatabaseId) : null
-) as ReturnType<typeof getFirestore>;
+
+function createFirestoreInstance() {
+  if (!app) return null as unknown as ReturnType<typeof getFirestore>;
+  try {
+    return initializeFirestore(
+      app,
+      {
+        localCache: persistentLocalCache({
+          tabManager: persistentMultipleTabManager(),
+        }),
+      },
+      firebaseConfig.firestoreDatabaseId
+    );
+  } catch {
+    return getFirestore(app, firebaseConfig.firestoreDatabaseId);
+  }
+}
+
+export const db = createFirestoreInstance();
 export const auth = (app ? getAuth(app) : null) as ReturnType<typeof getAuth>;
 export const firebaseProjectMeta = {
   projectId: isFirebaseConfigured ? firebaseConfig.projectId || '' : '',
@@ -88,13 +111,42 @@ export function handleFirestoreError(
   throw new Error(JSON.stringify(errInfo));
 }
 
+export async function probeServerReachability(hotelId?: string, timeoutMs = 4500): Promise<boolean> {
+  if (!isFirebaseConfigured || !db) return false;
+  if (typeof navigator !== 'undefined' && !navigator.onLine) return false;
+
+  const targetRef = hotelId
+    ? doc(db, 'hotels', hotelId, 'config', 'public')
+    : doc(db, 'test', 'connection');
+
+  let timeoutId: ReturnType<typeof setTimeout> | undefined;
+  try {
+    await Promise.race([
+      getDocFromServer(targetRef),
+      new Promise<never>((_, reject) => {
+        timeoutId = setTimeout(() => reject(new Error('reachability timeout')), timeoutMs);
+      }),
+    ]);
+    return true;
+  } catch (err) {
+    const msg = String(err instanceof Error ? err.message : err || '').toLowerCase();
+    // A permission-denied response proves the server IS reachable!
+    if (msg.includes('permission-denied') || msg.includes('permission_denied')) {
+      return true;
+    }
+    return false;
+  } finally {
+    if (timeoutId !== undefined) clearTimeout(timeoutId);
+  }
+}
+
 async function testConnection() {
   if (!isFirebaseConfigured) return;
   try {
     await getDocFromServer(doc(db, 'test', 'connection'));
   } catch (error) {
     if (error instanceof Error && error.message.includes('the client is offline')) {
-      console.error('Please check your Firebase configuration.');
+      console.warn('Firestore operating in offline-first mode.');
     }
   }
 }

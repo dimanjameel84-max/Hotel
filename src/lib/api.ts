@@ -9,6 +9,8 @@ import {
   resetActiveHotelSelection,
   setActiveSessionToken,
   setFirestoreSessionExpiredHandler,
+  setOfflineSyncStateRefreshHandler,
+  switchDeveloperGoogleAccount,
   switchGoogleAccount,
 } from './firestoreHotel';
 
@@ -28,11 +30,18 @@ export function setOnSessionExpired(cb: () => void) {
   setFirestoreSessionExpiredHandler(cb);
 }
 
+export function setOnSyncStateRefresh(
+  cb: ((state: import('../types').AppStateResponse) => void) | null
+) {
+  setOfflineSyncStateRefreshHandler(cb);
+}
+
 export const authHelpers = {
   isFirebaseConfigured,
   getCurrentGoogleAuthStatus,
   ensureGoogleSignedIn,
   switchGoogleAccount,
+  switchDeveloperGoogleAccount,
   resetActiveHotelSelection,
   isCurrentUserAuthorizedStaff,
   signOutGoogleAccount: firestoreApi.signOutGoogleAccount,
@@ -49,8 +58,20 @@ export const api = {
   updateHotelSettings: firestoreApi.updateHotelSettings,
   addEmployee: firestoreApi.addEmployee,
   updateEmployee: firestoreApi.updateEmployee,
+  updateEmployeeSalary: firestoreApi.updateEmployeeSalary,
   deleteEmployee: firestoreApi.deleteEmployee,
+  addExpense: firestoreApi.addExpense,
+  updateExpense: firestoreApi.updateExpense,
+  deleteExpense: firestoreApi.deleteExpense,
+  addDailyExpense: firestoreApi.addDailyExpense,
+  addVoucher: firestoreApi.addVoucher,
+  deleteVoucher: firestoreApi.deleteVoucher,
+  addHrEntry: firestoreApi.addHrEntry,
+  deleteHrEntry: firestoreApi.deleteHrEntry,
+  updateTaxPercent: firestoreApi.updateTaxPercent,
   addRoom: firestoreApi.addRoom,
+  bulkAddRoomsForFloor: firestoreApi.bulkAddRoomsForFloor,
+  autoAssignMissingFloors: firestoreApi.autoAssignMissingFloors,
   updateRoom: firestoreApi.updateRoom,
   setRoomMaintenance: firestoreApi.setRoomMaintenance,
   deleteRoom: firestoreApi.deleteRoom,
@@ -70,7 +91,6 @@ export const api = {
   savePlayConfig: firestoreApi.savePlayConfig,
   saveDeveloperPlayConfig: firestoreApi.saveDeveloperPlayConfig,
   getDevStatus: firestoreApi.getDevStatus,
-  claimDevPassword: firestoreApi.claimDevPassword,
   checkDeveloperAccess: firestoreApi.checkDeveloperAccess,
   setDeveloperExpiry: firestoreApi.setDeveloperExpiry,
 };

@@ -946,8 +946,8 @@ export function fileToBase64(
   file: File,
   options: { maxDim?: number; maxChars?: number } = {}
 ): Promise<string> {
-  const maxDim = options.maxDim ?? 920;
-  const maxChars = options.maxChars ?? 340000;
+  const maxDim = options.maxDim ?? 860;
+  const maxChars = options.maxChars ?? 220000;
 
   return new Promise((resolve, reject) => {
     const reader = new FileReader();
@@ -986,33 +986,42 @@ export function fileToBase64(
           ctx.fillRect(0, 0, targetW, targetH);
           ctx.drawImage(img, 0, 0, targetW, targetH);
 
-          // Try PNG first if very small icon/QR, otherwise JPEG compression loop
-          if (file.type === 'image/png' && targetW <= 512 && targetH <= 512) {
+          // Keep crisp PNG only for small icons/QR codes
+          if (file.type === 'image/png' && targetW <= 400 && targetH <= 400) {
             const pngUrl = canvas.toDataURL('image/png');
-            if (pngUrl.length <= maxChars) {
+            if (pngUrl.length <= Math.min(maxChars, 140000)) {
               resolve(pngUrl);
               return;
             }
           }
 
-          let quality = 0.78;
-          let out = canvas.toDataURL('image/jpeg', quality);
-          while (out.length > maxChars && quality > 0.35) {
+          // Prefer WebP (30-50% smaller than JPEG) with automatic JPEG fallback
+          const encodeBest = (cv: HTMLCanvasElement, q: number): string => {
+            const webp = cv.toDataURL('image/webp', q);
+            if (webp.startsWith('data:image/webp')) {
+              return webp;
+            }
+            return cv.toDataURL('image/jpeg', q);
+          };
+
+          let quality = 0.76;
+          let out = encodeBest(canvas, quality);
+          while (out.length > maxChars && quality > 0.36) {
             quality -= 0.1;
-            out = canvas.toDataURL('image/jpeg', quality);
+            out = encodeBest(canvas, quality);
           }
 
           if (out.length > maxChars) {
             // Downscale once more if still large
             const smallerCanvas = document.createElement('canvas');
-            smallerCanvas.width = Math.max(1, Math.round(targetW * 0.7));
-            smallerCanvas.height = Math.max(1, Math.round(targetH * 0.7));
+            smallerCanvas.width = Math.max(1, Math.round(targetW * 0.68));
+            smallerCanvas.height = Math.max(1, Math.round(targetH * 0.68));
             const sctx = smallerCanvas.getContext('2d');
             if (sctx) {
               sctx.fillStyle = '#ffffff';
               sctx.fillRect(0, 0, smallerCanvas.width, smallerCanvas.height);
               sctx.drawImage(canvas, 0, 0, smallerCanvas.width, smallerCanvas.height);
-              out = smallerCanvas.toDataURL('image/jpeg', 0.65);
+              out = encodeBest(smallerCanvas, 0.62);
             }
           }
 
@@ -2012,3 +2021,68 @@ export async function captureElementToPngAndShare(
 
   return shareOrDownloadPngBlob(blob, fileName, whatsappPhone);
 }
+
+export const FLOOR_PRESETS = ['G', 'M', '1', '2', '3', '4', '5', '6', '7', '8', '9', '10', 'VIP'] as const;
+
+export function normalizeFloorValue(raw: unknown): string {
+  return String(raw ?? '')
+    .trim()
+    .replace(/\s+/g, ' ')
+    .slice(0, 20);
+}
+
+export function inferFloorFromRoomNumber(roomNumber: string): string {
+  const clean = String(roomNumber || '').trim().toUpperCase();
+  if (!clean) return '';
+  if (/^G\d/.test(clean) || clean === 'G') return 'G';
+  if (/^M\d/.test(clean) || clean === 'M') return 'M';
+  const match = clean.match(/\d+/);
+  if (!match) return '';
+  const digits = match[0];
+  if (digits.length === 4) {
+    const f = parseInt(digits.slice(0, 2), 10);
+    return f > 0 ? String(f) : 'G';
+  }
+  if (digits.length === 3) {
+    const f = parseInt(digits[0], 10);
+    return f > 0 ? String(f) : 'G';
+  }
+  if (digits.length <= 2) {
+    const n = parseInt(digits, 10);
+    if (n === 0) return 'G';
+  }
+  return '';
+}
+
+export function compareFloors(a: string, b: string): number {
+  const norm = (val: string) => normalizeFloorValue(val).toUpperCase();
+  const na = norm(a);
+  const nb = norm(b);
+  if (na === nb) return 0;
+  if (!na) return 1;
+  if (!nb) return -1;
+  const rank = (v: string): number => {
+    if (v === 'G' || v === 'الأرضي') return -2;
+    if (v === 'M' || v === 'الميزانين') return -1;
+    if (/^\d+$/.test(v)) return parseInt(v, 10);
+    return 10000;
+  };
+  const ra = rank(na);
+  const rb = rank(nb);
+  if (ra !== rb) return ra - rb;
+  return na.localeCompare(nb, 'ar', { numeric: true });
+}
+
+export function formatFloorLabel(
+  floor: string | undefined,
+  labels: { ground: string; mezzanine: string; floorPrefix: string; unassigned: string }
+): string {
+  const clean = normalizeFloorValue(floor);
+  if (!clean) return labels.unassigned;
+  const upper = clean.toUpperCase();
+  if (upper === 'G' || clean === 'الأرضي') return labels.ground;
+  if (upper === 'M' || clean === 'الميزانين') return labels.mezzanine;
+  if (/^\d+$/.test(clean)) return `${labels.floorPrefix} ${clean}`;
+  return clean;
+}
+

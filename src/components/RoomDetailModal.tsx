@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   AlertTriangle,
   ArrowLeftRight,
@@ -35,7 +35,9 @@ import type {
   RoomData,
   UserRole,
 } from '../types';
+import { deactivateRoomGuestPasses } from '../lib/guestServices';
 import { type PrintPayload, UnifiedPrintHeader } from './PrintSheet';
+import { RoomGuestPassBox } from './RoomGuestPassBox';
 import { DocumentLangSelector, ProgramIconImg } from './ShellComponents';
 
 interface Props {
@@ -55,6 +57,9 @@ interface Props {
     tone: 'info' | 'success' | 'warn' | 'error',
     onOk?: () => void
   ) => void;
+  hotelId?: string;
+  openServiceRequestsCount?: number;
+  onOpenServiceRequests?: (roomNumber: string) => void;
 }
 
 const PAY_OPTIONS: PaymentMethod[] = ['نقدي', 'FIB', 'Zaincash', 'Fastpay', 'Qcard'];
@@ -71,6 +76,9 @@ export const RoomDetailModal: React.FC<Props> = ({
   onCaptureUndo,
   onPrint,
   showAlert,
+  hotelId = '',
+  openServiceRequestsCount = 0,
+  onOpenServiceRequests,
 }) => {
   const { t, tf, trStatus, trPayment, trError, lang } = useI18n();
   const [docLang, setDocLang] = useState<AppLanguage>(lang);
@@ -102,9 +110,11 @@ export const RoomDetailModal: React.FC<Props> = ({
 
   // Sub-modals
   const [showDateConflictModal, setShowDateConflictModal] = useState(false);
-  const [authAction, setAuthAction] = useState<'checkin' | 'settle_checkout' | 'reservation' | null>(
-    null
-  );
+  const [showExtendPayModal, setShowExtendPayModal] = useState(false);
+  const [pendingExtendPayAmount, setPendingExtendPayAmount] = useState(0);
+  const [authAction, setAuthAction] = useState<
+    'checkin' | 'extend_pay' | 'settle_checkout' | 'reservation' | null
+  >(null);
   const [authUser, setAuthUser] = useState('__ADMIN__');
   const [authPass, setAuthPass] = useState('');
   const [showAskInvoiceModal, setShowAskInvoiceModal] = useState(false);
@@ -113,6 +123,8 @@ export const RoomDetailModal: React.FC<Props> = ({
   const [showPrintChoiceModal, setShowPrintChoiceModal] = useState(false);
   const [checkoutSerial, setCheckoutSerial] = useState('');
   const [pendingCheckoutTicket, setPendingCheckoutTicket] = useState('');
+  const [checkoutLatePenalty, setCheckoutLatePenalty] = useState('');
+  const [checkoutFines, setCheckoutFines] = useState('');
   const [showCancelResModal, setShowCancelResModal] = useState(false);
   const [showReceiptModal, setShowReceiptModal] = useState(false);
   const [receiptSerial, setReceiptSerial] = useState('');
@@ -165,11 +177,20 @@ export const RoomDetailModal: React.FC<Props> = ({
     setShowReceiptModal(false);
     setShowPrintChoiceModal(false);
     setShowResSendLangModal(false);
+    setShowExtendPayModal(false);
+    setPendingExtendPayAmount(0);
+    setCheckoutLatePenalty('');
+    setCheckoutFines('');
 
     if (currentUser) {
       setAuthUser(currentUser.role === 'ADMIN' ? '__ADMIN__' : currentUser.name);
     }
   }, [room, currentUser, lang]);
+
+  const allRoomNumbersList = useMemo(
+    () => allRooms.map((r) => r.number),
+    [allRooms]
+  );
 
   if (!room) return null;
 
@@ -332,30 +353,40 @@ export const RoomDetailModal: React.FC<Props> = ({
     }
   };
 
-  const buildBookingPayload = (actorTicket = '') => ({
-    rowIndex: room.rowIndex,
-    roomNumber: room.number,
-    fromDate,
-    toDate,
-    guestName: guestName.trim(),
-    companyName: companyName.trim(),
-    phone: phone.trim(),
-    nights: String(nights),
-    guestsCount: String(pricing.guestsCount),
-    groupPersonPrice: isCompanyLocked ? String(pricing.personPrice) : '',
-    price: String(pricing.nightlyRate),
-    discountType: 'amount',
-    discountPercent: '0',
-    discountAmount: isCompanyLocked ? '0' : String(pricing.discountAmount),
-    totalAmount: String(pricing.finalTotal),
-    paidAmount: isCompanyLocked ? '0' : String(pricing.paidAmount),
-    remainingAmount: isCompanyLocked ? '0' : String(pricing.remainingAmount),
-    paymentMethod: isCompanyLocked ? 'كروب / شركة' : paymentMethod,
-    notes: notes.trim(),
-    isEdit: isOccupied,
-    clearReservation: pendingConvertReservation,
-    actorTicket,
-  });
+  const buildBookingPayload = (actorTicket = '', paidAmountOverride?: number) => {
+    const effectivePaid = isCompanyLocked
+      ? 0
+      : paidAmountOverride !== undefined
+        ? Math.max(0, Math.min(pricing.finalTotal, Math.round(paidAmountOverride)))
+        : pricing.paidAmount;
+    const effectiveRemaining = isCompanyLocked
+      ? 0
+      : Math.max(0, pricing.finalTotal - effectivePaid);
+    return {
+      rowIndex: room.rowIndex,
+      roomNumber: room.number,
+      fromDate,
+      toDate,
+      guestName: guestName.trim(),
+      companyName: companyName.trim(),
+      phone: phone.trim(),
+      nights: String(nights),
+      guestsCount: String(pricing.guestsCount),
+      groupPersonPrice: isCompanyLocked ? String(pricing.personPrice) : '',
+      price: String(pricing.nightlyRate),
+      discountType: 'amount',
+      discountPercent: '0',
+      discountAmount: isCompanyLocked ? '0' : String(pricing.discountAmount),
+      totalAmount: String(pricing.finalTotal),
+      paidAmount: isCompanyLocked ? '0' : String(effectivePaid),
+      remainingAmount: isCompanyLocked ? '0' : String(effectiveRemaining),
+      paymentMethod: isCompanyLocked ? 'كروب / شركة' : paymentMethod,
+      notes: notes.trim(),
+      isEdit: isOccupied,
+      clearReservation: pendingConvertReservation,
+      actorTicket,
+    };
+  };
 
   const handleConfirmCleaningDone = async () => {
     setBusy(true);
@@ -481,6 +512,31 @@ export const RoomDetailModal: React.FC<Props> = ({
         setShowDateConflictModal(true);
         return;
       }
+      if (isOccupied && !isCompanyLocked) {
+        const origNights = calcNightsBetweenDates(room.fromDate || '', room.toDate || '');
+        const origComp = room.companyName || '';
+        const origSavedAmt = parseNumericValue(room.discountAmount);
+        const origSavedPct = parseNumericValue(room.discountPercent);
+        const origPricing = computeStayPricing({
+          companyName: origComp,
+          nights: origNights > 0 ? origNights : Math.max(0, Math.round(parseNumericValue(room.nights))),
+          guestsCount: Math.max(1, Math.round(parseNumericValue(room.guestsCount) || 1)),
+          personPrice: parseNumericValue(room.groupPersonPrice),
+          baseNightlyPrice: parseNumericValue(room.price),
+          discountType: origSavedAmt > 0 ? 'amount' : origSavedPct > 0 ? 'percent' : 'amount',
+          discountInput: origSavedAmt > 0 ? origSavedAmt : origSavedPct,
+          paidInput: parseNumericValue(room.paidAmount),
+        });
+        const storedTotal = parseNumericValue(room.totalAmount);
+        const baselineTotal = origPricing.finalTotal > 0 ? origPricing.finalTotal : storedTotal;
+        const extensionDiff = Math.max(0, pricing.finalTotal - baselineTotal);
+        const payAdd = Math.min(extensionDiff, pricing.remainingAmount);
+        if (payAdd > 0) {
+          setPendingExtendPayAmount(payAdd);
+          setShowExtendPayModal(true);
+          return;
+        }
+      }
     } else if (type === 'reservation') {
       if (isMaintenance) {
         return showAlert(t.rmErrMaintTitle, t.rmErrMaintBookMsg, 'warn');
@@ -501,6 +557,7 @@ export const RoomDetailModal: React.FC<Props> = ({
       }
     }
 
+    setPendingExtendPayAmount(0);
     setAuthPass('');
     setAuthAction(type);
   };
@@ -514,16 +571,24 @@ export const RoomDetailModal: React.FC<Props> = ({
       setAuthPass('');
       const ticket = res.ticket;
       const action = authAction;
+      const extendPayAdd = action === 'extend_pay' ? pendingExtendPayAmount : 0;
       setAuthAction(null);
+      setPendingExtendPayAmount(0);
 
-      if (action === 'checkin') {
+      if (action === 'checkin' || action === 'extend_pay') {
         onCaptureUndo(room, tf('rmUndoCheckin', { room: room.number }));
-        const next = await api.saveRoomBooking(buildBookingPayload(ticket));
+        const nextPaid =
+          action === 'extend_pay' && extendPayAdd > 0
+            ? pricing.paidAmount + extendPayAdd
+            : undefined;
+        const next = await api.saveRoomBooking(buildBookingPayload(ticket, nextPaid));
         SoundFX.playOperation();
         onStateUpdated(next);
         onClose();
       } else if (action === 'settle_checkout') {
         setDocLang(lang);
+        setCheckoutLatePenalty('');
+        setCheckoutFines('');
         setCheckoutSerial(getNextInvoiceSerialNumber());
         setPendingCheckoutTicket(ticket);
         setShowPrintChoiceModal(true);
@@ -607,6 +672,10 @@ export const RoomDetailModal: React.FC<Props> = ({
     }
   };
 
+  const latePenaltyNum = Math.max(0, Math.round(parseNumericValue(checkoutLatePenalty)));
+  const finesNum = Math.max(0, Math.round(parseNumericValue(checkoutFines)));
+  const checkoutTotalDue = pricing.finalTotal + latePenaltyNum + finesNum;
+
   const checkoutInvoiceRows: Array<{ label: string; value: string }> = [
     { label: docI18n.t.adminColRoomNumber, value: room.number },
     { label: docI18n.t.rmGuestNameLabel, value: guestName.trim() || '-' },
@@ -630,12 +699,28 @@ export const RoomDetailModal: React.FC<Props> = ({
           },
         ]
       : []),
+    ...(latePenaltyNum > 0
+      ? [
+          {
+            label: docI18n.t.rmLatePenaltyLabel,
+            value: `+ ${latePenaltyNum.toLocaleString()} ${docI18n.t.currencyDinar}`,
+          },
+        ]
+      : []),
+    ...(finesNum > 0
+      ? [
+          {
+            label: docI18n.t.rmFinesLabel,
+            value: `+ ${finesNum.toLocaleString()} ${docI18n.t.currencyDinar}`,
+          },
+        ]
+      : []),
     {
       label: docI18n.t.rmNetTotalLabel,
       value:
-        isCompanyLocked && pricing.finalTotal <= 0
+        isCompanyLocked && checkoutTotalDue <= 0
           ? docI18n.t.rmCompanyAccountLabel
-          : `${pricing.finalTotal.toLocaleString()} ${docI18n.t.currencyDinar}`,
+          : `${checkoutTotalDue.toLocaleString()} ${docI18n.t.currencyDinar}`,
     },
     {
       label: docI18n.t.rmRemainingLabel,
@@ -688,10 +773,15 @@ export const RoomDetailModal: React.FC<Props> = ({
       const next = await api.settleAndCheckoutRoom({
         rowIndex: room.rowIndex,
         totalAmount: pricing.finalTotal,
+        latePenalty: latePenaltyNum,
+        fines: finesNum,
         paymentMethod: isCompanyLocked ? 'كروب / شركة' : paymentMethod,
         actorTicket: pendingCheckoutTicket,
       });
       setPendingCheckoutTicket('');
+      if (hotelId && room.id) {
+        void deactivateRoomGuestPasses(hotelId, room.id);
+      }
       SoundFX.playOperation();
       onStateUpdated(next);
       onClose();
@@ -820,6 +910,21 @@ export const RoomDetailModal: React.FC<Props> = ({
               </div>
             )}
 
+            {/* Occupied Room Guest Service & Live Notifications Box */}
+            {isOccupied && hotelId && (
+              <RoomGuestPassBox
+                hotelId={hotelId}
+                roomId={room.id}
+                roomNumber={room.number}
+                allRoomNumbers={allRoomNumbersList}
+                actorName={currentUser?.role === 'ADMIN' ? t.loginAdminLabel : currentUser?.name || ''}
+                openRequestsCount={openServiceRequestsCount}
+                onOpenRequests={(rmNum) => {
+                  if (onOpenServiceRequests) onOpenServiceRequests(rmNum);
+                }}
+              />
+            )}
+
             {/* 1. Checkin Box */}
             <section className="checkin-box">
               <div className="section-header-bar">
@@ -929,7 +1034,7 @@ export const RoomDetailModal: React.FC<Props> = ({
                 </div>
 
                 {isCompanyLocked && (
-                  <div className="md:col-span-2">
+                  <div>
                     <label className="block text-xs font-bold mb-1 text-[var(--theme-accent-primary)]">
                       {t.rmGroupPersonPriceLabel}
                     </label>
@@ -962,69 +1067,71 @@ export const RoomDetailModal: React.FC<Props> = ({
                 </div>
 
                 {!isCompanyLocked && (
-                  <div>
-                    <label className="block text-xs font-bold mb-1">
-                      {t.rmDiscountLabel} ({t.currencyIqd})
-                    </label>
-                    <div className="relative">
+                  <>
+                    <div>
+                      <label className="block text-xs font-bold mb-1">
+                        {t.rmDiscountLabel} ({t.currencyIqd})
+                      </label>
+                      <div className="relative">
+                        <input
+                          type="text"
+                          inputMode="numeric"
+                          disabled={isBlocked}
+                          value={discountInput}
+                          onChange={(e) => handleDiscountInputChange(e.target.value)}
+                          placeholder="0"
+                          className="hotel-input w-full ps-3.5 pe-12 py-2.5 tabular-nums disabled:opacity-50"
+                        />
+                        <span className="pointer-events-none absolute end-3 top-1/2 -translate-y-1/2 text-[11px] font-extrabold text-[var(--theme-text-muted)]">
+                          {t.currencyIqd}
+                        </span>
+                      </div>
+                    </div>
+
+                    <div>
+                      <label className="block text-xs font-bold mb-1 text-emerald-600 dark:text-emerald-400">
+                        {t.rmPaidLabel}
+                      </label>
                       <input
                         type="text"
                         inputMode="numeric"
                         disabled={isBlocked}
-                        value={discountInput}
-                        onChange={(e) => handleDiscountInputChange(e.target.value)}
+                        value={paidAmount}
+                        onChange={(e) => handlePaidChange(e.target.value)}
                         placeholder="0"
-                        className="hotel-input w-full ps-3.5 pe-12 py-2.5 tabular-nums disabled:opacity-50"
+                        className="hotel-input w-full px-3.5 py-2.5 border-emerald-500 tabular-nums disabled:opacity-50"
                       />
-                      <span className="pointer-events-none absolute end-3 top-1/2 -translate-y-1/2 text-[11px] font-extrabold text-[var(--theme-text-muted)]">
-                        {t.currencyIqd}
-                      </span>
                     </div>
-                  </div>
+
+                    <div>
+                      <label className="block text-xs font-bold mb-1 text-rose-600 dark:text-rose-400">
+                        {t.rmRemainingLabel}
+                      </label>
+                      <input
+                        type="text"
+                        readOnly
+                        value={pricing.remainingAmount}
+                        className="hotel-input w-full px-3.5 py-2.5 border-rose-500 font-bold tabular-nums"
+                      />
+                    </div>
+
+                    <div className="md:col-span-2">
+                      <label className="block text-xs font-bold mb-1">{t.rmPaymentMethodLabel}</label>
+                      <select
+                        disabled={isBlocked}
+                        value={paymentMethod}
+                        onChange={(e) => setPaymentMethod(e.target.value as PaymentMethod)}
+                        className="hotel-select w-full px-3.5 py-2.5 border-emerald-500 disabled:opacity-50"
+                      >
+                        {PAY_OPTIONS.map((p) => (
+                          <option key={p} value={p}>
+                            {trPayment(p)}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+                  </>
                 )}
-
-                <div>
-                  <label className="block text-xs font-bold mb-1 text-emerald-600 dark:text-emerald-400">
-                    {t.rmPaidLabel}
-                  </label>
-                  <input
-                    type="text"
-                    inputMode="numeric"
-                    disabled={isCompanyLocked || isBlocked}
-                    value={paidAmount}
-                    onChange={(e) => handlePaidChange(e.target.value)}
-                    placeholder="0"
-                    className="hotel-input w-full px-3.5 py-2.5 border-emerald-500 tabular-nums disabled:opacity-50"
-                  />
-                </div>
-
-                <div>
-                  <label className="block text-xs font-bold mb-1 text-rose-600 dark:text-rose-400">
-                    {t.rmRemainingLabel}
-                  </label>
-                  <input
-                    type="text"
-                    readOnly
-                    value={isCompanyLocked ? 0 : pricing.remainingAmount}
-                    className="hotel-input w-full px-3.5 py-2.5 border-rose-500 font-bold tabular-nums"
-                  />
-                </div>
-
-                <div className="md:col-span-2">
-                  <label className="block text-xs font-bold mb-1">{t.rmPaymentMethodLabel}</label>
-                  <select
-                    disabled={isCompanyLocked || isBlocked}
-                    value={paymentMethod}
-                    onChange={(e) => setPaymentMethod(e.target.value as PaymentMethod)}
-                    className="hotel-select w-full px-3.5 py-2.5 border-emerald-500 disabled:opacity-50"
-                  >
-                    {PAY_OPTIONS.map((p) => (
-                      <option key={p} value={p}>
-                        {trPayment(p)}
-                      </option>
-                    ))}
-                  </select>
-                </div>
 
                 <div className="md:col-span-2 hotel-subtle-box p-3">
                   <div className="flex justify-between items-center flex-wrap gap-2">
@@ -1322,7 +1429,7 @@ export const RoomDetailModal: React.FC<Props> = ({
               <DocumentLangSelector value={docLang} onChange={setDocLang} compact />
             </div>
 
-            <div className="p-4 overflow-y-auto">
+            <div className="p-3 sm:p-4 overflow-y-auto">
               <div dir={docI18n.dir} className="invoice-capture-card">
                 <UnifiedPrintHeader
                   lang={docLang}
@@ -1447,6 +1554,75 @@ export const RoomDetailModal: React.FC<Props> = ({
         </div>
       )}
 
+      {/* Extension Payment Confirmation Modal */}
+      {showExtendPayModal && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/65 p-4"
+          onClick={() => {
+            setShowExtendPayModal(false);
+            setPendingExtendPayAmount(0);
+          }}
+        >
+          <div
+            className="w-full max-w-sm rounded-[18px] bg-[var(--app-surface)] text-[var(--theme-text-main)] border border-[var(--theme-border-soft)] overflow-hidden shadow-2xl"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-center justify-between px-5 py-4 bg-[#0f172a] text-white">
+              <div className="flex items-center gap-2 font-bold text-sm">
+                <Receipt className="w-4 h-4 text-emerald-400" />
+                <span>{t.rmExtendPayTitle}</span>
+              </div>
+              <button
+                type="button"
+                onClick={() => {
+                  setShowExtendPayModal(false);
+                  setPendingExtendPayAmount(0);
+                }}
+                className="min-h-[34px] min-w-[34px] rounded-lg bg-white/15 flex items-center justify-center cursor-pointer"
+                aria-label={t.close}
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            <div className="p-5 space-y-4 text-center">
+              <div className="text-2xl font-extrabold text-emerald-600 dark:text-emerald-400 tabular-nums">
+                {pendingExtendPayAmount.toLocaleString()} {t.currencyDinar}
+              </div>
+              <p className="text-xs leading-relaxed text-[var(--theme-text-muted)] mb-0">
+                {tf('rmExtendPayDesc', {
+                  amount: pendingExtendPayAmount.toLocaleString(),
+                })}
+              </p>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 pt-1">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setShowExtendPayModal(false);
+                    setAuthPass('');
+                    setAuthAction('extend_pay');
+                  }}
+                  className="btn-grad-success min-h-[42px] text-xs px-3"
+                >
+                  {t.rmExtendPayYesBtn}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setShowExtendPayModal(false);
+                    setPendingExtendPayAmount(0);
+                    setAuthPass('');
+                    setAuthAction('checkin');
+                  }}
+                  className="btn-grad-secondary min-h-[42px] text-xs px-3"
+                >
+                  {t.rmExtendPayLaterBtn}
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
+
       {/* Actor PIN Verification Modal */}
       {authAction && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/65 p-4">
@@ -1461,7 +1637,10 @@ export const RoomDetailModal: React.FC<Props> = ({
               </div>
               <button
                 type="button"
-                onClick={() => setAuthAction(null)}
+                onClick={() => {
+                  setAuthAction(null);
+                  setPendingExtendPayAmount(0);
+                }}
                 className="min-h-[34px] min-w-[34px] rounded-lg bg-white/15 flex items-center justify-center cursor-pointer"
                 aria-label={t.close}
               >
@@ -1501,7 +1680,10 @@ export const RoomDetailModal: React.FC<Props> = ({
               <div className="grid grid-cols-2 gap-2.5 pt-1">
                 <button
                   type="button"
-                  onClick={() => setAuthAction(null)}
+                  onClick={() => {
+                    setAuthAction(null);
+                    setPendingExtendPayAmount(0);
+                  }}
                   className="btn-grad-secondary min-h-[42px] text-xs"
                 >
                   {t.cancel}
@@ -1613,14 +1795,44 @@ export const RoomDetailModal: React.FC<Props> = ({
               </button>
             </div>
 
-            <div className="px-4 pt-3 space-y-2">
+            <div className="px-4 pt-3 space-y-2.5">
               <DocumentLangSelector value={docLang} onChange={setDocLang} compact />
               <p className="text-[11px] text-[var(--theme-text-muted)] text-center mb-0">
                 {t.rmCheckoutChoiceDesc}
               </p>
+              <div className="grid grid-cols-2 gap-2.5 pt-0.5">
+                <div>
+                  <label className="block text-[11px] font-bold mb-1 text-amber-700 dark:text-amber-400">
+                    {t.rmLatePenaltyLabel}
+                  </label>
+                  <input
+                    type="number"
+                    min={0}
+                    inputMode="numeric"
+                    value={checkoutLatePenalty}
+                    onChange={(e) => setCheckoutLatePenalty(e.target.value)}
+                    placeholder="0"
+                    className="hotel-input w-full px-3 py-1.5 text-xs font-bold tabular-nums"
+                  />
+                </div>
+                <div>
+                  <label className="block text-[11px] font-bold mb-1 text-rose-700 dark:text-rose-400">
+                    {t.rmFinesLabel}
+                  </label>
+                  <input
+                    type="number"
+                    min={0}
+                    inputMode="numeric"
+                    value={checkoutFines}
+                    onChange={(e) => setCheckoutFines(e.target.value)}
+                    placeholder="0"
+                    className="hotel-input w-full px-3 py-1.5 text-xs font-bold tabular-nums"
+                  />
+                </div>
+              </div>
             </div>
 
-            <div className="p-4 overflow-y-auto">
+            <div className="p-3 sm:p-4 overflow-y-auto">
               <div dir={docI18n.dir} className="invoice-capture-card">
                 <UnifiedPrintHeader
                   lang={docLang}

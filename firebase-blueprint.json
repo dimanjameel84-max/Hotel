@@ -129,6 +129,10 @@
         "carouselTexts": { "type": "array" },
         "carouselImages": { "type": "array" },
         "employeeNames": { "type": "array" },
+        "expenseCategories": { "type": "array" },
+        "hideLoginButton": { "type": "boolean" },
+        "hideServicesButton": { "type": "boolean" },
+        "serviceRoomNumbers": { "type": "array" },
         "ownerUid": {
           "type": "string",
           "minLength": 1,
@@ -164,13 +168,14 @@
     },
     "HotelPrivateConfig": {
       "title": "HotelPrivateConfig",
-      "description": "Protected hotel security hashes, license configuration, and TWA Play Store metadata.",
+      "description": "Protected hotel security hashes, license configuration, tax rate, and TWA Play Store metadata.",
       "type": "object",
       "properties": {
         "adminPasswordHash": { "type": "string", "minLength": 10, "maxLength": 300 },
         "devPasswordHash": { "type": "string", "maxLength": 300 },
         "licenseActive": { "type": "boolean" },
         "licenseExpiryDate": { "type": "string", "maxLength": 20 },
+        "taxPercent": { "type": "number" },
         "playConfig": { "type": "object" },
         "ownerUid": {
           "type": "string",
@@ -192,12 +197,14 @@
     },
     "EmployeeAccount": {
       "title": "EmployeeAccount",
-      "description": "Reception employee account with hashed PIN for staff role verification.",
+      "description": "Reception employee account with hashed PIN and optional fixed monthly salary.",
       "type": "object",
       "properties": {
         "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
         "name": { "type": "string", "minLength": 1, "maxLength": 60 },
         "passwordHash": { "type": "string", "minLength": 10, "maxLength": 300 },
+        "salary": { "type": "number" },
+        "accessRole": { "type": "string", "enum": ["full", "reception", "housekeeping", "accountant"] },
         "ownerUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
         "createdAt": { "type": "string", "format": "date-time" },
         "updatedAt": { "type": "string", "format": "date-time" }
@@ -214,6 +221,7 @@
         "number": { "type": "string", "minLength": 1, "maxLength": 30 },
         "type": { "type": "string", "minLength": 1, "maxLength": 40 },
         "beds": { "type": "string", "minLength": 1, "maxLength": 20 },
+        "floor": { "type": "string", "maxLength": 20 },
         "status": { "type": "string", "enum": ["متاحة", "مشغولة", "تحت التنظيف", "تحت الصيانة"] },
         "isAvailable": { "type": "boolean" },
         "hasBooking": { "type": "boolean" },
@@ -233,6 +241,7 @@
         "number": { "type": "string", "minLength": 1, "maxLength": 30 },
         "type": { "type": "string", "minLength": 1, "maxLength": 40 },
         "beds": { "type": "string", "minLength": 1, "maxLength": 20 },
+        "floor": { "type": "string", "maxLength": 20 },
         "status": { "type": "string", "enum": ["متاحة", "مشغولة", "تحت التنظيف", "تحت الصيانة"] },
         "fromDate": { "type": "string", "maxLength": 20 },
         "toDate": { "type": "string", "maxLength": 20 },
@@ -327,6 +336,8 @@
         "totalAmount": { "type": "number" },
         "paidAmount": { "type": "number" },
         "remainingAmount": { "type": "number" },
+        "latePenalty": { "type": "number" },
+        "fines": { "type": "number" },
         "paymentMethod": { "type": "string", "maxLength": 40 },
         "notes": { "type": "string", "maxLength": 700 },
         "lastModifiedBy": { "type": "string", "maxLength": 500 },
@@ -385,7 +396,7 @@
       "properties": {
         "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
         "action": { "type": "string", "minLength": 1, "maxLength": 60 },
-        "category": { "type": "string", "enum": ["checkin", "extend", "checkout", "booking"] },
+        "category": { "type": "string", "enum": ["checkin", "extend", "checkout", "booking", "license"] },
         "actorName": { "type": "string", "minLength": 1, "maxLength": 80 },
         "actorRole": { "type": "string", "enum": ["ADMIN", "EMP"] },
         "actorUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
@@ -408,6 +419,144 @@
         "ownerUid",
         "createdAt"
       ]
+    },
+    "ExpenseRecord": {
+      "title": "ExpenseRecord",
+      "description": "Hotel operational expense item with dynamic category for accounting and net profit calculation.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "category": { "type": "string", "minLength": 1, "maxLength": 100 },
+        "amount": { "type": "number" },
+        "expenseDate": { "type": "string", "minLength": 10, "maxLength": 20 },
+        "note": { "type": "string", "maxLength": 400 },
+        "recordedBy": { "type": "string", "maxLength": 80 },
+        "voucherId": { "type": "string", "maxLength": 128 },
+        "ownerUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "category", "amount", "expenseDate", "note", "ownerUid", "createdAt"]
+    },
+    "VoucherRecord": {
+      "title": "VoucherRecord",
+      "description": "Signed receipt/disbursement voucher archived for accounting and reception box-file filing.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "voucherNumber": { "type": "string", "minLength": 1, "maxLength": 40 },
+        "partyName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "category": { "type": "string", "minLength": 1, "maxLength": 100 },
+        "amount": { "type": "number" },
+        "voucherDate": { "type": "string", "minLength": 10, "maxLength": 20 },
+        "note": { "type": "string", "maxLength": 400 },
+        "recordedBy": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "linkedExpenseId": { "type": "string", "maxLength": 128 },
+        "ownerUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "id",
+        "voucherNumber",
+        "partyName",
+        "category",
+        "amount",
+        "voucherDate",
+        "note",
+        "recordedBy",
+        "linkedExpenseId",
+        "ownerUid",
+        "createdAt"
+      ]
+    },
+    "HrEntry": {
+      "title": "HrEntry",
+      "description": "Employee salary advance or granted leave record managed by hotel owner.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "employeeName": { "type": "string", "minLength": 1, "maxLength": 60 },
+        "kind": { "type": "string", "enum": ["advance", "leave"] },
+        "amount": { "type": "number" },
+        "leaveDays": { "type": "integer" },
+        "fromDate": { "type": "string", "maxLength": 20 },
+        "toDate": { "type": "string", "maxLength": 20 },
+        "entryDate": { "type": "string", "minLength": 10, "maxLength": 20 },
+        "note": { "type": "string", "maxLength": 400 },
+        "ownerUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "id",
+        "employeeName",
+        "kind",
+        "amount",
+        "leaveDays",
+        "fromDate",
+        "toDate",
+        "entryDate",
+        "note",
+        "ownerUid",
+        "createdAt"
+      ]
+    },
+    "GuestPass": {
+      "title": "GuestPass",
+      "description": "Active non-PII room-stay verification pass enabling occupied room guests to send service requests and receive live staff replies.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "roomId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "roomNumber": { "type": "string", "minLength": 1, "maxLength": 30 },
+        "passCode": { "type": "string", "minLength": 4, "maxLength": 12, "pattern": "^[A-Z0-9]+$" },
+        "active": { "type": "boolean" },
+        "ownerUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "roomId", "roomNumber", "passCode", "active", "ownerUid", "createdAt", "updatedAt"]
+    },
+    "ServiceRequest": {
+      "title": "ServiceRequest",
+      "description": "Real-time two-way room service request or staff notification linked to an active guest pass.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "passId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "roomId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "roomNumber": { "type": "string", "minLength": 1, "maxLength": 30 },
+        "sender": { "type": "string", "enum": ["guest", "staff"] },
+        "category": { "type": "string", "enum": ["cleaning", "towels", "water", "maintenance", "food", "checkout", "other"] },
+        "title": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "details": { "type": "string", "maxLength": 400 },
+        "priority": { "type": "string", "enum": ["normal", "urgent"] },
+        "status": { "type": "string", "enum": ["pending", "in_progress", "done", "cancelled"] },
+        "staffReply": { "type": "string", "maxLength": 300 },
+        "handledBy": { "type": "string", "maxLength": 80 },
+        "staffRead": { "type": "boolean" },
+        "guestReadReply": { "type": "boolean" },
+        "ownerUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "id",
+        "passId",
+        "roomId",
+        "roomNumber",
+        "sender",
+        "category",
+        "title",
+        "details",
+        "priority",
+        "status",
+        "staffReply",
+        "handledBy",
+        "staffRead",
+        "guestReadReply",
+        "ownerUid",
+        "createdAt",
+        "updatedAt"
+      ]
     }
   },
   "firestore": {
@@ -429,11 +578,11 @@
     },
     "/hotels/{hotelId}/config/private": {
       "schema": { "$ref": "#/entities/HotelPrivateConfig" },
-      "description": "Protected tenant credentials, license state, and Play Store TWA configuration."
+      "description": "Protected tenant credentials, license state, tax rate, and Play Store TWA configuration."
     },
     "/hotels/{hotelId}/employees/{empId}": {
       "schema": { "$ref": "#/entities/EmployeeAccount" },
-      "description": "Hotel staff PIN accounts managed by the hotel owner."
+      "description": "Hotel staff PIN accounts and salaries managed by the hotel owner."
     },
     "/hotels/{hotelId}/public_rooms/{roomId}": {
       "schema": { "$ref": "#/entities/PublicRoom" },
@@ -454,6 +603,30 @@
     "/hotels/{hotelId}/audit_logs/{logId}": {
       "schema": { "$ref": "#/entities/AuditLog" },
       "description": "Immutable tenant operational audit trail for checkin, extend, checkout, and booking actions readable only by the hotel owner."
+    },
+    "/hotels/{hotelId}/expenses/{expenseId}": {
+      "schema": { "$ref": "#/entities/ExpenseRecord" },
+      "description": "Hotel operational expenses categorized dynamically, accessible only by the hotel owner."
+    },
+    "/hotels/{hotelId}/hr_entries/{entryId}": {
+      "schema": { "$ref": "#/entities/HrEntry" },
+      "description": "Employee salary advances and granted leaves managed exclusively by the hotel owner."
+    },
+    "/hotels/{hotelId}/vouchers/{voucherId}": {
+      "schema": { "$ref": "#/entities/VoucherRecord" },
+      "description": "Official receipt and expense vouchers; staff can create verified vouchers while full archive reads/deletes remain owner-only."
+    },
+    "/hotels/{hotelId}/guest_passes/{passId}": {
+      "schema": { "$ref": "#/entities/GuestPass" },
+      "description": "Active non-PII room-stay verification passes issued for occupied rooms so guests can access room service requests."
+    },
+    "/hotels/{hotelId}/guest_passes/{passId}/tickets/{requestId}": {
+      "schema": { "$ref": "#/entities/ServiceRequest" },
+      "description": "Room-scoped real-time service request feed readable by the active guest pass holder and authorized hotel staff."
+    },
+    "/hotels/{hotelId}/service_requests/{requestId}": {
+      "schema": { "$ref": "#/entities/ServiceRequest" },
+      "description": "Hotel-wide real-time queue of guest service requests and staff notifications readable exclusively by authorized hotel staff."
     }
   }
 }

@@ -20,6 +20,13 @@ body[data-color-theme="warm"] {
   --theme-accent-primary: #ea580c;
   --theme-accent-secondary: #f59e0b;
   --theme-banner-grad: linear-gradient(135deg, #4a151b 0%, #c2410c 52%, #f59e0b 100%);
+  --l-stop-a: #4a151b;
+  --l-stop-b: #c2410c;
+  --l-stop-c: #f59e0b;
+  --l-mid: 52%;
+  --l-mid-rtl: 48%;
+  --l-mid-factor: 0.52;
+  --l-mid-rtl-factor: 0.48;
   --theme-banner-shadow: 0 12px 28px rgba(194, 65, 12, 0.22);
   --theme-card-shadow: 0 6px 18px rgba(180, 83, 9, 0.06);
   --theme-panel-grad: linear-gradient(180deg, #ffffff 0%, #fffaf0 58%, #ffedd5 100%);
@@ -77,6 +84,13 @@ body[data-color-theme="navy"] {
   --theme-accent-primary: #2563eb;
   --theme-accent-secondary: #0ea5e9;
   --theme-banner-grad: linear-gradient(135deg, #090d16 0%, #1e1b4b 50%, #0284c7 100%);
+  --l-stop-a: #090d16;
+  --l-stop-b: #1e1b4b;
+  --l-stop-c: #0284c7;
+  --l-mid: 50%;
+  --l-mid-rtl: 50%;
+  --l-mid-factor: 0.5;
+  --l-mid-rtl-factor: 0.5;
   --theme-banner-shadow: 0 12px 28px rgba(15, 23, 42, 0.18);
   --theme-card-shadow: 0 6px 18px rgba(15, 23, 42, 0.05);
   --theme-panel-grad: linear-gradient(180deg, #ffffff 0%, #f8fafc 58%, #f0f9ff 100%);
@@ -126,6 +140,13 @@ body[data-color-theme="dark"] {
   --theme-accent-primary: #9ca3af;
   --theme-accent-secondary: #6b7280;
   --theme-banner-grad: linear-gradient(135deg, #0f1114 0%, #24272d 55%, #3a3f47 100%);
+  --l-stop-a: #0f1114;
+  --l-stop-b: #24272d;
+  --l-stop-c: #3a3f47;
+  --l-mid: 55%;
+  --l-mid-rtl: 45%;
+  --l-mid-factor: 0.55;
+  --l-mid-rtl-factor: 0.45;
   --theme-banner-shadow: 0 12px 28px rgba(0, 0, 0, 0.45);
   --theme-card-shadow: 0 6px 18px rgba(0, 0, 0, 0.35);
   --theme-panel-grad: linear-gradient(180deg, #24272d 0%, #21242a 58%, #1e2126 100%);
@@ -209,6 +230,68 @@ input[type="number"] {
   border-radius: 0 0 20px 20px;
   box-shadow: var(--theme-banner-shadow);
   border-bottom: 1px solid rgba(255, 255, 255, 0.16);
+}
+
+#app-shell-root {
+  --sidebar-w: 54px;
+}
+
+@media (min-width: 768px) {
+  #app-shell-root[data-sidebar-collapsed="1"] {
+    --sidebar-w: 64px;
+  }
+  #app-shell-root[data-sidebar-collapsed="0"] {
+    --sidebar-w: 252px;
+  }
+}
+
+.dashboard-l-banner {
+  background: linear-gradient(
+    to right,
+    var(--l-stop-a) 0%,
+    var(--l-stop-a) var(--sidebar-w),
+    var(--l-stop-b) calc(var(--sidebar-w) + (100% - var(--sidebar-w)) * var(--l-mid-factor)),
+    var(--l-stop-c) 100%
+  );
+}
+
+html[dir="rtl"] .dashboard-l-banner {
+  background: linear-gradient(
+    to right,
+    var(--l-stop-a) 0%,
+    var(--l-stop-b) calc((100% - var(--sidebar-w)) * var(--l-mid-rtl-factor)),
+    var(--l-stop-c) calc(100% - var(--sidebar-w)),
+    var(--l-stop-c) 100%
+  );
+}
+
+.sidebar-theme-bg {
+  background: linear-gradient(
+    to bottom,
+    var(--l-stop-a) 0%,
+    var(--l-stop-b) var(--l-mid),
+    var(--l-stop-c) 100%
+  );
+  color: #ffffff;
+}
+
+html[dir="rtl"] .sidebar-theme-bg {
+  background: linear-gradient(
+    to bottom,
+    var(--l-stop-c) 0%,
+    var(--l-stop-b) var(--l-mid-rtl),
+    var(--l-stop-a) 100%
+  );
+  color: #ffffff;
+}
+
+.sidebar-scroll-hidden {
+  scrollbar-width: none;
+  -ms-overflow-style: none;
+}
+
+.sidebar-scroll-hidden::-webkit-scrollbar {
+  display: none;
 }
 
 .card-custom {
@@ -1091,13 +1174,21 @@ body[data-color-theme="dark"] .reservation-box {
   background: #ffffff;
   border: 2px solid var(--theme-heading);
   border-radius: 16px;
-  padding: 20px;
+  padding: 14px;
   color: #0f172a;
   width: 100%;
   max-width: 480px;
+  box-sizing: border-box;
+  overflow: hidden;
   margin: 0 auto;
   letter-spacing: 0;
   box-shadow: 0 8px 24px rgba(15, 23, 42, 0.08);
+}
+
+@media (min-width: 640px) {
+  .invoice-capture-card {
+    padding: 20px;
+  }
 }
 
 .report-capture-card {
@@ -1336,3 +1427,102 @@ body[data-color-theme="dark"] .hotel-theme-modal-box {
 .due-checkout-pulse {
   animation: dueCheckoutPulse 2s ease-in-out infinite;
 }
+
+/* =========================================================
+   Auto-Sync Refined Overlay & Modern RTM Letter Wave
+   ========================================================= */
+.rtm-sync-overlay {
+  background-color: rgba(15, 23, 42, 0.44);
+  backdrop-filter: blur(2.5px);
+  -webkit-backdrop-filter: blur(2.5px);
+}
+
+body[data-theme="dark"] .rtm-sync-overlay {
+  background-color: rgba(2, 6, 23, 0.56);
+}
+
+.rtm-sync-text {
+  color: rgba(248, 250, 252, 0.94);
+  text-shadow: 0 1px 4px rgba(15, 23, 42, 0.45);
+}
+
+@keyframes rtmSyncLetterWave {
+  0%, 60%, 100% {
+    transform: translateY(0) scale(1);
+    opacity: 0.48;
+    color: #e2e8f0;
+    text-shadow: 0 2px 6px rgba(15, 23, 42, 0.35);
+  }
+  26% {
+    transform: translateY(-10px) scale(1.13);
+    opacity: 1;
+    color: #ffffff;
+    text-shadow:
+      0 0 14px rgba(125, 211, 252, 0.85),
+      0 4px 12px rgba(15, 23, 42, 0.45);
+  }
+  42% {
+    transform: translateY(-3px) scale(1.03);
+    opacity: 0.88;
+    color: #bae6fd;
+    text-shadow: 0 0 8px rgba(56, 189, 248, 0.45);
+  }
+}
+
+.rtm-sync-letter {
+  display: inline-block;
+  letter-spacing: 0.06em;
+  will-change: transform, opacity;
+  animation: rtmSyncLetterWave 1.65s cubic-bezier(0.4, 0, 0.2, 1) infinite;
+}
+
+.rtm-sync-letter-1 {
+  animation-delay: 0s;
+}
+
+.rtm-sync-letter-2 {
+  animation-delay: 0.18s;
+}
+
+.rtm-sync-letter-3 {
+  animation-delay: 0.36s;
+}
+
+@keyframes rtmSyncLineGlide {
+  0% {
+    transform: translateX(-110%);
+  }
+  100% {
+    transform: translateX(230%);
+  }
+}
+
+.rtm-sync-line {
+  position: relative;
+  width: 76px;
+  height: 2px;
+  border-radius: 9999px;
+  background: rgba(255, 255, 255, 0.22);
+  overflow: hidden;
+}
+
+.rtm-sync-line::after {
+  content: '';
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: 0;
+  width: 46%;
+  border-radius: 9999px;
+  background: linear-gradient(90deg, transparent, #7dd3fc, #ffffff, transparent);
+  animation: rtmSyncLineGlide 1.65s cubic-bezier(0.4, 0, 0.2, 1) infinite;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .rtm-sync-letter,
+  .rtm-sync-line::after {
+    animation-duration: 2.6s;
+  }
+}
+
+

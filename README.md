@@ -1,4 +1,4 @@
-# rTm لإدارة الفنادق (rTm Hotel Management)
+# RTM لإدارة الفنادق (RTM Hotel Management)
 
 نظام متكامل لإدارة الفنادق والغرف والحجوزات والفواتير، يعمل مع Firebase Firestore ويدعم التثبيت كتطبيق ويب تقدمي (PWA) و Google Play TWA.
 

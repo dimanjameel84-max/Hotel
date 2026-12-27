@@ -6,7 +6,22 @@ import {
   getEffectiveLogoSrc,
   isSafeHttpUrl,
 } from '../lib/utils';
-import type { HotelBrandInfo } from '../types';
+import type {
+  CheckoutReportEmployeeRow,
+  EmployeePublic,
+  ExpenseCategorySummary,
+  ExpenseRecord,
+  HotelBrandInfo,
+  HrEntry,
+  VoucherRecord,
+} from '../types';
+import {
+  CHART_PALETTE,
+  ComparisonBarChart,
+  DonutBreakdownChart,
+  ProfitBridgeChart,
+  VerticalColumnChart,
+} from './FinancialCharts';
 import { HotelLogo, ProgramIconImg } from './ShellComponents';
 
 export const UnifiedPrintHeader: React.FC<{
@@ -72,16 +87,20 @@ export const UnifiedPrintHeader: React.FC<{
       dir={dir}
       className={`border-b-2 border-slate-900 ${compact ? 'pb-2.5 mb-3' : 'pb-3.5 mb-4'}`}
     >
-      <div className="flex items-start justify-between gap-3">
+      <div className="flex flex-wrap items-start justify-center gap-x-4 gap-y-2.5 sm:flex-nowrap sm:justify-between sm:gap-3">
         {/* Start column: Hotel Barcode */}
-        <div className="w-[88px] shrink-0 text-center">
+        <div
+          className={`w-[78px] sm:w-[88px] shrink-0 text-center order-2 sm:order-1 ${
+            barcodeSrc ? '' : 'hidden sm:block'
+          }`}
+        >
           {barcodeSrc ? (
             <>
               <img
                 src={barcodeSrc}
                 alt={t.printHotelBarcodeAlt}
                 referrerPolicy="no-referrer"
-                className="w-[74px] h-[74px] object-contain mx-auto rounded-lg border border-slate-300 bg-white p-1"
+                className="w-[70px] h-[70px] sm:w-[74px] sm:h-[74px] max-w-full object-contain mx-auto rounded-lg border border-slate-300 bg-white p-1"
               />
               <div className="text-[9px] font-bold text-slate-600 mt-1 leading-tight">
                 {t.printWebsiteContact}
@@ -93,17 +112,17 @@ export const UnifiedPrintHeader: React.FC<{
         </div>
 
         {/* Center column: Logo + Name + Contact */}
-        <div className="flex-1 text-center space-y-1">
+        <div className="w-full min-w-0 sm:w-auto sm:flex-1 text-center space-y-1 order-1 sm:order-2">
           <HotelLogo
             src={getEffectiveLogoSrc(brand)}
             alt={brand.hotelName}
             className={compact ? 'h-12 mb-1' : 'h-14 mb-1'}
           />
-          <div className="text-base sm:text-lg font-extrabold text-slate-900">
+          <div className="text-base sm:text-lg font-extrabold text-slate-900 break-words">
             {brand.hotelName || t.defaultBrandTitle}
           </div>
           {brand.hotelAddress && (
-            <div className="text-[11px] font-semibold text-slate-700">
+            <div className="text-[11px] font-semibold text-slate-700 break-words">
               {brand.hotelAddress}
             </div>
           )}
@@ -123,31 +142,38 @@ export const UnifiedPrintHeader: React.FC<{
             </div>
           )}
           {brand.hotelEmail && (
-            <div className="text-[10px] font-semibold text-slate-600" dir="ltr">
+            <div
+              className="text-[10px] font-semibold text-slate-600 [overflow-wrap:anywhere]"
+              dir="ltr"
+            >
               {brand.hotelEmail}
             </div>
           )}
           {title && (
-            <h2 className="text-sm sm:text-base font-extrabold text-slate-900 pt-1">
+            <h2 className="text-sm sm:text-base font-extrabold text-slate-900 pt-1 break-words">
               {title}
             </h2>
           )}
-          {subtitle && <div className="text-xs text-slate-600">{subtitle}</div>}
+          {subtitle && <div className="text-xs text-slate-600 break-words">{subtitle}</div>}
           {serial && (
-            <div className="text-xs font-bold font-mono-nums text-slate-800">
+            <div className="text-xs font-bold font-mono-nums text-slate-800 break-all">
               {t.printRefPrefix} {serial}
             </div>
           )}
         </div>
 
         {/* End column: Hotel Map Location QR */}
-        <div className="w-[88px] shrink-0 text-center">
+        <div
+          className={`w-[78px] sm:w-[88px] shrink-0 text-center order-3 sm:order-3 ${
+            locationQrSrc ? '' : 'hidden sm:block'
+          }`}
+        >
           {locationQrSrc ? (
             <>
               <img
                 src={locationQrSrc}
                 alt={t.printLocationQrAlt}
-                className="w-[74px] h-[74px] object-contain mx-auto rounded-lg border border-slate-300 bg-white p-1"
+                className="w-[70px] h-[70px] sm:w-[74px] sm:h-[74px] max-w-full object-contain mx-auto rounded-lg border border-slate-300 bg-white p-1"
               />
               <div className="text-[9px] font-bold text-slate-600 mt-1 leading-tight">
                 {t.printLocationLabel}
@@ -244,9 +270,64 @@ export type PrintPayload =
       brand: HotelBrandInfo;
       fromDate: string;
       toDate: string;
-      rows: Array<{ employeeName: string; operationsCount: number; totalAmount: number }>;
+      employees: CheckoutReportEmployeeRow[];
       grandTotalCount: number;
       grandTotalAmount: number;
+    }
+  | {
+      kind: 'net_profit_report';
+      lang?: AppLanguage;
+      brand: HotelBrandInfo;
+      fromDate: string;
+      toDate: string;
+      grossRevenue: number;
+      activeAdvanceTotal: number;
+      totalExpenses: number;
+      totalSalaries: number;
+      totalAdvances: number;
+      totalDeductions: number;
+      profitBeforeTax: number;
+      taxPercent: number;
+      taxAmount: number;
+      netProfit: number;
+      expensesByCategory: ExpenseCategorySummary[];
+      employeesCount: number;
+      netMarginPercent: number;
+    }
+  | {
+      kind: 'expenses_report';
+      lang?: AppLanguage;
+      brand: HotelBrandInfo;
+      periodLabel: string;
+      totalExpenses: number;
+      expensesCount: number;
+      categoriesCount: number;
+      expensesByCategory: ExpenseCategorySummary[];
+      expenses: ExpenseRecord[];
+    }
+  | {
+      kind: 'hr_report';
+      lang?: AppLanguage;
+      brand: HotelBrandInfo;
+      employees: EmployeePublic[];
+      hrEntries: HrEntry[];
+      totalSalaries: number;
+      totalAdvances: number;
+      totalLeaveDays: number;
+    }
+  | {
+      kind: 'voucher_receipt';
+      lang?: AppLanguage;
+      brand: HotelBrandInfo;
+      voucher: VoucherRecord;
+    }
+  | {
+      kind: 'vouchers_archive_report';
+      lang?: AppLanguage;
+      brand: HotelBrandInfo;
+      periodLabel: string;
+      totalAmount: number;
+      vouchers: VoucherRecord[];
     };
 
 export const PrintSheet: React.FC<{ payload: PrintPayload | null }> = ({ payload }) => {
@@ -270,6 +351,7 @@ export const PrintSheet: React.FC<{ payload: PrintPayload | null }> = ({ payload
             }
             serial={payload.serial}
             compact
+            logoOnly={payload.kind === 'payment_receipt'}
           />
           <div className="divide-y divide-dotted divide-slate-400">
             {payload.rows.map((r, i) => (
@@ -371,29 +453,17 @@ export const PrintSheet: React.FC<{ payload: PrintPayload | null }> = ({ payload
                 key={`${rm.number}-${rm.guestName}`}
                 className="border border-slate-800 bg-slate-50 rounded-lg p-2.5 break-inside-avoid text-xs space-y-1"
               >
-                <div className="flex justify-between font-bold border-b border-slate-300 pb-1">
-                  <span>
-                    {t.publicRoomUnit} {rm.number}
-                  </span>
-                  <span>{rm.type ? trType(rm.type) : ''}</span>
+                <div className="font-bold border-b border-slate-300 pb-1">
+                  {t.publicRoomUnit} {rm.number}
                 </div>
                 <div>
                   <strong>{t.printGuestCol}</strong> {rm.guestName || '-'}
                 </div>
-                <div>
-                  <strong>{t.printGuestsCol}</strong> {rm.guestsCount} ·{' '}
-                  <strong>{t.printNightsCol}</strong> {rm.nights}
+                <div className="tabular-nums">
+                  <strong>{t.printGuestsCol}</strong> {rm.guestsCount}
                 </div>
-                <div className="text-slate-600">
-                  {rm.fromDate || '-'} {t.printToWord} {rm.toDate || '-'}
-                </div>
-                {rm.personPrice ? (
-                  <div className="text-[11px] text-slate-700">
-                    {t.printPersonRateLine} {rm.personPrice.toLocaleString()} {t.currencyIqd}
-                  </div>
-                ) : null}
                 <div className="font-extrabold text-emerald-800 border-t border-slate-300 pt-1 tabular-nums">
-                  {t.printRoomTotalLine} {rm.roomTotal.toLocaleString()} {t.currencyIqd}
+                  {t.archRoomTotalShort} {rm.roomTotal.toLocaleString()} {t.currencyIqd}
                 </div>
               </div>
             ))}
@@ -419,7 +489,7 @@ export const PrintSheet: React.FC<{ payload: PrintPayload | null }> = ({ payload
       )}
 
       {payload.kind === 'checkout_report' && (
-        <div>
+        <div className="space-y-2.5">
           <UnifiedPrintHeader
             brand={payload.brand}
             lang={activeLang}
@@ -429,35 +499,16 @@ export const PrintSheet: React.FC<{ payload: PrintPayload | null }> = ({ payload
             logoOnly
           />
 
-          {payload.paymentSummary && (
-            <div className="mb-4 space-y-2">
-              <div className="text-xs font-extrabold text-slate-800">{t.printPayDistTitle}</div>
-              <div className="grid grid-cols-6 gap-2 text-center text-[11px]">
-                {['نقدي', 'FIB', 'Zaincash', 'Fastpay', 'Qcard', 'كروب / شركة'].map((k) => (
-                  <div
-                    key={k}
-                    className="border border-slate-300 rounded-lg p-1.5 bg-slate-50"
-                  >
-                    <div className="font-bold text-slate-600">{trPayment(k)}</div>
-                    <div className="font-extrabold text-slate-900 tabular-nums mt-0.5">
-                      {(payload.paymentSummary?.[k] || 0).toLocaleString()} {t.currencyIqd}
-                    </div>
-                  </div>
-                ))}
-              </div>
-            </div>
-          )}
-
           {payload.activeAdvanceTotal !== undefined && payload.activeAdvanceTotal > 0 && (
-            <div className="mb-4 rounded-lg border border-blue-300 bg-blue-50 p-2.5 text-xs">
-              <div className="font-extrabold text-blue-900 mb-1">
+            <div className="rounded-lg border border-blue-300 bg-blue-50 p-2 text-[11px]">
+              <div className="font-extrabold text-blue-900">
                 {t.printAdvanceTitle}{' '}
                 <span className="tabular-nums">
                   {payload.activeAdvanceTotal.toLocaleString()} {t.currencyIqd}
                 </span>
               </div>
               {payload.activeAdvanceSummary && (
-                <div className="flex flex-wrap gap-3 text-[11px] text-blue-800">
+                <div className="flex flex-wrap gap-2.5 text-[10px] text-blue-800 mt-0.5">
                   {Object.entries(payload.activeAdvanceSummary)
                     .filter(([, val]) => val > 0)
                     .map(([k, val]) => (
@@ -470,20 +521,47 @@ export const PrintSheet: React.FC<{ payload: PrintPayload | null }> = ({ payload
             </div>
           )}
 
-          <table className="w-full border-collapse text-xs text-center">
+          {payload.rooms.length > 0 && (
+            <div className="grid grid-cols-2 gap-2.5">
+              <VerticalColumnChart
+                title={t.chartPaymentMixTitle}
+                items={['نقدي', 'FIB', 'Zaincash', 'Fastpay', 'Qcard', 'كروب / شركة'].map(
+                  (k, idx) => ({
+                    label: trPayment(k),
+                    value: Number(payload.paymentSummary?.[k] || 0),
+                    color: CHART_PALETTE[idx % CHART_PALETTE.length],
+                  })
+                )}
+                currencySuffix={t.currencyIqd}
+                printMode
+              />
+              <VerticalColumnChart
+                title={t.chartRevenueByRoomTitle}
+                items={payload.rooms.slice(0, 6).map((rm, idx) => ({
+                  label: `${t.publicRoomUnit} ${rm.room}`,
+                  value: rm.totalAmount,
+                  color: CHART_PALETTE[idx % CHART_PALETTE.length],
+                }))}
+                currencySuffix={t.currencyIqd}
+                printMode
+              />
+            </div>
+          )}
+
+          <table className="w-full border-collapse text-[11px] text-center">
             <thead>
               <tr className="bg-slate-900 text-white">
-                <th className="p-2 border border-slate-900">{t.printColRoomNo}</th>
-                <th className="p-2 border border-slate-900">{t.printColOccCount}</th>
-                <th className="p-2 border border-slate-900">{t.printColAmount}</th>
+                <th className="p-1.5 border border-slate-900">{t.printColRoomNo}</th>
+                <th className="p-1.5 border border-slate-900">{t.printColOccCount}</th>
+                <th className="p-1.5 border border-slate-900">{t.printColAmount}</th>
               </tr>
             </thead>
             <tbody>
               {payload.rooms.map((row) => (
                 <tr key={row.room}>
-                  <td className="p-2 border border-slate-300 font-bold">{row.room}</td>
-                  <td className="p-2 border border-slate-300 tabular-nums">{row.count}</td>
-                  <td className="p-2 border border-slate-300 tabular-nums">
+                  <td className="p-1.5 border border-slate-300 font-bold">{row.room}</td>
+                  <td className="p-1.5 border border-slate-300 tabular-nums">{row.count}</td>
+                  <td className="p-1.5 border border-slate-300 tabular-nums">
                     {row.totalAmount.toLocaleString()} {t.currencyDinar}
                   </td>
                 </tr>
@@ -491,24 +569,24 @@ export const PrintSheet: React.FC<{ payload: PrintPayload | null }> = ({ payload
             </tbody>
             <tfoot>
               <tr className="bg-slate-200 font-extrabold">
-                <td className="p-2 border border-slate-400">{t.printGrandTotalLabel}</td>
-                <td className="p-2 border border-slate-400 tabular-nums">
+                <td className="p-1.5 border border-slate-400">{t.printGrandTotalLabel}</td>
+                <td className="p-1.5 border border-slate-400 tabular-nums">
                   {payload.grandTotalCount}
                 </td>
-                <td className="p-2 border border-slate-400 tabular-nums">
+                <td className="p-1.5 border border-slate-400 tabular-nums">
                   {payload.grandTotalAmount.toLocaleString()} {t.currencyDinar}
                 </td>
               </tr>
             </tfoot>
           </table>
-          <div className="text-center mt-4 pt-2 border-t border-slate-300">
+          <div className="text-center pt-1.5 border-t border-slate-300">
             <ProgramIconImg className="program-footer-icon mx-auto" />
           </div>
         </div>
       )}
 
       {payload.kind === 'employee_profits_report' && (
-        <div>
+        <div className="space-y-2.5">
           <UnifiedPrintHeader
             brand={payload.brand}
             lang={activeLang}
@@ -518,47 +596,600 @@ export const PrintSheet: React.FC<{ payload: PrintPayload | null }> = ({ payload
             logoOnly
           />
 
-          <table className="w-full border-collapse text-xs text-center">
+          <div className="grid grid-cols-3 gap-2 text-center text-[11px]">
+            <div className="border border-slate-300 rounded-lg p-1.5 bg-slate-50">
+              <div className="font-bold text-slate-600">{t.adminActiveStaffKpi}</div>
+              <div className="font-extrabold text-slate-900 tabular-nums mt-0.5">
+                {payload.employees.length}
+              </div>
+            </div>
+            <div className="border border-slate-300 rounded-lg p-1.5 bg-slate-50">
+              <div className="font-bold text-slate-600">{t.adminTotalOpsKpi}</div>
+              <div className="font-extrabold text-slate-900 tabular-nums mt-0.5">
+                {payload.grandTotalCount}
+              </div>
+            </div>
+            <div className="border border-emerald-600 rounded-lg p-1.5 bg-emerald-50 text-emerald-900">
+              <div className="font-bold">{t.adminTotalProfitsKpi}</div>
+              <div className="font-extrabold tabular-nums mt-0.5">
+                {payload.grandTotalAmount.toLocaleString()} {t.currencyIqd}
+              </div>
+            </div>
+          </div>
+
+          {payload.employees.length > 0 && (
+            <VerticalColumnChart
+              title={t.chartEmpPerformanceTitle}
+              primaryLegend={t.printColEmpEarned}
+              secondaryLegend={trPayment('نقدي')}
+              items={payload.employees.map((emp) => ({
+                label: emp.name,
+                value: emp.totalAmount,
+                color: '#2563eb',
+                secondaryValue: Number(emp.byPayment?.['نقدي'] || 0),
+                secondaryColor: '#059669',
+              }))}
+              currencySuffix={t.currencyIqd}
+              printMode
+            />
+          )}
+
+          <table className="w-full border-collapse text-[11px] text-center">
             <thead>
               <tr className="bg-slate-900 text-white">
-                <th className="p-2 border border-slate-900">{t.printColEmployee}</th>
-                <th className="p-2 border border-slate-900">{t.printColOperations}</th>
-                <th className="p-2 border border-slate-900">{t.printColAmount}</th>
+                <th className="p-1.5 border border-slate-900 w-8">#</th>
+                <th className="p-1.5 border border-slate-900">{t.printColEmpName}</th>
+                <th className="p-1.5 border border-slate-900">{t.printColEmpOps}</th>
+                <th className="p-1.5 border border-slate-900">{trPayment('نقدي')}</th>
+                <th className="p-1.5 border border-slate-900">{t.printColEmpOtherPay}</th>
+                <th className="p-1.5 border border-slate-900">{t.acctEmpSalaryCol}</th>
+                <th className="p-1.5 border border-slate-900">{t.acctEmpAdvancesCol}</th>
+                <th className="p-1.5 border border-slate-900">{t.acctEmpLeavesCol}</th>
+                <th className="p-1.5 border border-slate-900">{t.printColEmpEarned}</th>
               </tr>
             </thead>
             <tbody>
-              {payload.rows.length === 0 ? (
-                <tr>
-                  <td colSpan={3} className="p-4 border border-slate-300 text-slate-500">
-                    {t.adminNoEmployees}
-                  </td>
-                </tr>
-              ) : (
-                payload.rows.map((row) => (
-                  <tr key={row.employeeName}>
-                    <td className="p-2 border border-slate-300 font-bold">{row.employeeName}</td>
-                    <td className="p-2 border border-slate-300 tabular-nums">{row.operationsCount}</td>
-                    <td className="p-2 border border-slate-300 tabular-nums">
-                      {row.totalAmount.toLocaleString()} {t.currencyDinar}
+              {payload.employees.map((emp, idx) => {
+                const cashVal = Number(emp.byPayment?.['نقدي'] || 0);
+                const otherVal = Math.max(0, emp.totalAmount - cashVal);
+                return (
+                  <tr key={emp.name}>
+                    <td className="p-1.5 border border-slate-300 tabular-nums font-semibold text-slate-600">
+                      {idx + 1}
+                    </td>
+                    <td className="p-1.5 border border-slate-300 font-bold">{emp.name}</td>
+                    <td className="p-1.5 border border-slate-300 tabular-nums">{emp.count}</td>
+                    <td className="p-1.5 border border-slate-300 tabular-nums">
+                      {cashVal.toLocaleString()} {t.currencyIqd}
+                    </td>
+                    <td className="p-1.5 border border-slate-300 tabular-nums">
+                      {otherVal.toLocaleString()} {t.currencyIqd}
+                    </td>
+                    <td className="p-1.5 border border-slate-300 tabular-nums">
+                      {Number(emp.salary || 0).toLocaleString()} {t.currencyIqd}
+                    </td>
+                    <td className="p-1.5 border border-slate-300 tabular-nums">
+                      {Number(emp.advancesTotal || 0).toLocaleString()} {t.currencyIqd}
+                    </td>
+                    <td className="p-1.5 border border-slate-300 tabular-nums">
+                      {Number(emp.leaveDaysTotal || 0)}
+                    </td>
+                    <td className="p-1.5 border border-slate-300 tabular-nums font-extrabold text-emerald-800">
+                      {emp.totalAmount.toLocaleString()} {t.currencyDinar}
                     </td>
                   </tr>
-                ))
-              )}
+                );
+              })}
             </tbody>
             <tfoot>
-              <tr className="bg-slate-200 font-extrabold">
-                <td className="p-2 border border-slate-400">{t.printGrandTotalLabel}</td>
-                <td className="p-2 border border-slate-400 tabular-nums">
-                  {payload.grandTotalCount}
-                </td>
-                <td className="p-2 border border-slate-400 tabular-nums">
-                  {payload.grandTotalAmount.toLocaleString()} {t.currencyDinar}
-                </td>
-              </tr>
+              {(() => {
+                const totalCash = payload.employees.reduce(
+                  (sum, emp) => sum + Number(emp.byPayment?.['نقدي'] || 0),
+                  0
+                );
+                const totalOther = Math.max(0, payload.grandTotalAmount - totalCash);
+                const totalSal = payload.employees.reduce(
+                  (sum, emp) => sum + Number(emp.salary || 0),
+                  0
+                );
+                const totalAdv = payload.employees.reduce(
+                  (sum, emp) => sum + Number(emp.advancesTotal || 0),
+                  0
+                );
+                const totalLeaves = payload.employees.reduce(
+                  (sum, emp) => sum + Number(emp.leaveDaysTotal || 0),
+                  0
+                );
+                return (
+                  <tr className="bg-slate-200 font-extrabold">
+                    <td colSpan={2} className="p-1.5 border border-slate-400">
+                      {t.printGrandTotalLabel}
+                    </td>
+                    <td className="p-1.5 border border-slate-400 tabular-nums">
+                      {payload.grandTotalCount}
+                    </td>
+                    <td className="p-1.5 border border-slate-400 tabular-nums">
+                      {totalCash.toLocaleString()} {t.currencyIqd}
+                    </td>
+                    <td className="p-1.5 border border-slate-400 tabular-nums">
+                      {totalOther.toLocaleString()} {t.currencyIqd}
+                    </td>
+                    <td className="p-1.5 border border-slate-400 tabular-nums">
+                      {totalSal.toLocaleString()} {t.currencyIqd}
+                    </td>
+                    <td className="p-1.5 border border-slate-400 tabular-nums">
+                      {totalAdv.toLocaleString()} {t.currencyIqd}
+                    </td>
+                    <td className="p-1.5 border border-slate-400 tabular-nums">{totalLeaves}</td>
+                    <td className="p-1.5 border border-slate-400 tabular-nums text-emerald-900">
+                      {payload.grandTotalAmount.toLocaleString()} {t.currencyDinar}
+                    </td>
+                  </tr>
+                );
+              })()}
             </tfoot>
           </table>
+          <div className="text-center pt-1.5 border-t border-slate-300">
+            <ProgramIconImg className="program-footer-icon mx-auto" />
+          </div>
+        </div>
+      )}
 
-          <div className="text-center mt-4 pt-2 border-t border-slate-300">
+      {payload.kind === 'net_profit_report' && (
+        <div className="space-y-3">
+          <UnifiedPrintHeader
+            brand={payload.brand}
+            lang={activeLang}
+            title={t.printNetProfitHeader}
+            subtitle={tf('printPeriodLine', { from: payload.fromDate, to: payload.toDate })}
+            compact
+            logoOnly
+          />
+
+          <ProfitBridgeChart
+            title={t.chartNetProfitBridgeTitle}
+            bars={[
+              { label: t.acctGrossRevenue, value: payload.grossRevenue, color: '#2563eb' },
+              { label: t.acctTotalExpenses, value: payload.totalExpenses, color: '#e11d48' },
+              { label: t.acctTotalSalaries, value: payload.totalSalaries, color: '#ea580c' },
+              { label: t.acctTotalAdvances, value: payload.totalAdvances, color: '#d97706' },
+              {
+                label: tf('acctTaxDeducted', { rate: payload.taxPercent }),
+                value: payload.taxAmount,
+                color: '#475569',
+              },
+              {
+                label: t.acctFinalNetProfit,
+                value: Math.max(0, payload.netProfit),
+                color: '#059669',
+              },
+            ]}
+            currencySuffix={t.currencyIqd}
+            printMode
+          />
+
+          <div>
+            <div className="text-xs font-extrabold text-slate-900 mb-1.5">
+              {t.acctIncomeStatementTitle}
+            </div>
+            <table className="w-full border-collapse text-xs">
+              <tbody>
+                <tr className="bg-slate-50">
+                  <td className="p-1.5 border border-slate-300 font-bold">{t.acctGrossRevenue}</td>
+                  <td className="p-1.5 border border-slate-300 text-end font-extrabold text-emerald-800 tabular-nums">
+                    + {payload.grossRevenue.toLocaleString()} {t.currencyIqd}
+                  </td>
+                </tr>
+                <tr>
+                  <td className="p-1.5 border border-slate-300 font-semibold text-slate-700">
+                    {t.acctTotalExpenses}
+                  </td>
+                  <td className="p-1.5 border border-slate-300 text-end font-bold text-rose-700 tabular-nums">
+                    - {payload.totalExpenses.toLocaleString()} {t.currencyIqd}
+                  </td>
+                </tr>
+                <tr>
+                  <td className="p-1.5 border border-slate-300 font-semibold text-slate-700">
+                    {t.acctTotalSalaries} ({payload.employeesCount})
+                  </td>
+                  <td className="p-1.5 border border-slate-300 text-end font-bold text-rose-700 tabular-nums">
+                    - {payload.totalSalaries.toLocaleString()} {t.currencyIqd}
+                  </td>
+                </tr>
+                <tr>
+                  <td className="p-1.5 border border-slate-300 font-semibold text-slate-700">
+                    {t.acctTotalAdvances}
+                  </td>
+                  <td className="p-1.5 border border-slate-300 text-end font-bold text-rose-700 tabular-nums">
+                    - {payload.totalAdvances.toLocaleString()} {t.currencyIqd}
+                  </td>
+                </tr>
+                <tr className="bg-slate-100 font-extrabold">
+                  <td className="p-1.5 border border-slate-400">{t.acctProfitBeforeTax}</td>
+                  <td className="p-1.5 border border-slate-400 text-end tabular-nums">
+                    {payload.profitBeforeTax.toLocaleString()} {t.currencyIqd}
+                  </td>
+                </tr>
+                <tr>
+                  <td className="p-1.5 border border-slate-300 font-semibold text-amber-800">
+                    {tf('acctTaxDeducted', { rate: payload.taxPercent })}
+                  </td>
+                  <td className="p-1.5 border border-slate-300 text-end font-bold text-amber-800 tabular-nums">
+                    - {payload.taxAmount.toLocaleString()} {t.currencyIqd}
+                  </td>
+                </tr>
+                <tr className="bg-slate-900 text-white font-extrabold text-sm">
+                  <td className="p-2 border border-slate-900">{t.acctFinalNetProfit}</td>
+                  <td className="p-2 border border-slate-900 text-end tabular-nums">
+                    {payload.netProfit.toLocaleString()} {t.currencyIqd}
+                  </td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+
+          <div className="text-center pt-1.5 border-t border-slate-300">
+            <ProgramIconImg className="program-footer-icon mx-auto" />
+          </div>
+        </div>
+      )}
+
+      {payload.kind === 'expenses_report' && (
+        <div className="space-y-3">
+          <UnifiedPrintHeader
+            brand={payload.brand}
+            lang={activeLang}
+            title={t.printExpensesHeader}
+            subtitle={payload.periodLabel}
+            compact
+            logoOnly
+          />
+
+          <div className="grid grid-cols-3 gap-2 text-center text-xs">
+            <div className="border border-rose-300 rounded-lg p-2 bg-rose-50 text-rose-900">
+              <div className="font-bold">{t.acctTotalExpenses}</div>
+              <div className="font-extrabold tabular-nums mt-0.5">
+                {payload.totalExpenses.toLocaleString()} {t.currencyIqd}
+              </div>
+            </div>
+            <div className="border border-slate-300 rounded-lg p-2 bg-slate-50">
+              <div className="font-bold text-slate-600">
+                {tf('expListTitle', { count: payload.expensesCount })}
+              </div>
+              <div className="font-extrabold tabular-nums mt-0.5">{payload.expensesCount}</div>
+            </div>
+            <div className="border border-slate-300 rounded-lg p-2 bg-slate-50">
+              <div className="font-bold text-slate-600">{t.expSelectCategoryLabel}</div>
+              <div className="font-extrabold tabular-nums mt-0.5">{payload.categoriesCount}</div>
+            </div>
+          </div>
+
+          {payload.expensesByCategory.length > 0 && (
+            <DonutBreakdownChart
+              title={t.chartExpensesCatTitle}
+              slices={payload.expensesByCategory.map((cat, idx) => ({
+                label: cat.category,
+                value: cat.totalAmount,
+                color: CHART_PALETTE[idx % CHART_PALETTE.length],
+              }))}
+              centerLabel={t.acctTotalExpenses}
+              centerValue={payload.totalExpenses.toLocaleString()}
+              currencySuffix={t.currencyIqd}
+              printMode
+            />
+          )}
+
+          <table className="w-full border-collapse text-xs text-center">
+            <thead>
+              <tr className="bg-slate-900 text-white">
+                <th className="p-2 border border-slate-900 text-start">
+                  {t.expSelectCategoryLabel}
+                </th>
+                <th className="p-2 border border-slate-900">{t.printColAmount}</th>
+                <th className="p-2 border border-slate-900">{t.expDateLabel}</th>
+                <th className="p-2 border border-slate-900 text-start">{t.expNoteLabel}</th>
+              </tr>
+            </thead>
+            <tbody>
+              {payload.expenses.map((ex) => (
+                <tr key={ex.id}>
+                  <td className="p-2 border border-slate-300 text-start font-bold">
+                    {ex.category}
+                  </td>
+                  <td className="p-2 border border-slate-300 tabular-nums font-extrabold text-rose-800">
+                    {Number(ex.amount || 0).toLocaleString()} {t.currencyDinar}
+                  </td>
+                  <td className="p-2 border border-slate-300 tabular-nums">{ex.expenseDate}</td>
+                  <td className="p-2 border border-slate-300 text-start">{ex.note || '—'}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+
+          <div className="text-center pt-2 border-t border-slate-300">
+            <ProgramIconImg className="program-footer-icon mx-auto" />
+          </div>
+        </div>
+      )}
+
+      {payload.kind === 'hr_report' && (
+        <div className="space-y-4">
+          <UnifiedPrintHeader
+            brand={payload.brand}
+            lang={activeLang}
+            title={t.printHrHeader}
+            subtitle={payload.employees.map((e) => e.name).join(' · ')}
+            compact
+            logoOnly
+          />
+
+          <div className="grid grid-cols-3 gap-2 text-center text-xs">
+            <div className="border border-blue-300 rounded-lg p-2 bg-blue-50 text-blue-900">
+              <div className="font-bold">{t.hrTotalSalariesKpi}</div>
+              <div className="font-extrabold tabular-nums mt-0.5">
+                {payload.totalSalaries.toLocaleString()} {t.currencyIqd}
+              </div>
+            </div>
+            <div className="border border-amber-300 rounded-lg p-2 bg-amber-50 text-amber-900">
+              <div className="font-bold">{t.hrTotalAdvancesKpi}</div>
+              <div className="font-extrabold tabular-nums mt-0.5">
+                {payload.totalAdvances.toLocaleString()} {t.currencyIqd}
+              </div>
+            </div>
+            <div className="border border-sky-300 rounded-lg p-2 bg-sky-50 text-sky-900">
+              <div className="font-bold">{t.hrTotalLeavesKpi}</div>
+              <div className="font-extrabold tabular-nums mt-0.5">{payload.totalLeaveDays}</div>
+            </div>
+          </div>
+
+          {payload.employees.length > 0 && (
+            <ComparisonBarChart
+              title={t.chartPayrollAdvancesTitle}
+              primaryLegend={t.hrColSalary}
+              secondaryLegend={t.hrColAdvances}
+              items={payload.employees.map((emp) => {
+                const adv = payload.hrEntries
+                  .filter((e) => e.employeeName === emp.name && e.kind === 'advance')
+                  .reduce((s, e) => s + Number(e.amount || 0), 0);
+                return {
+                  label: emp.name,
+                  value: Number(emp.salary || 0),
+                  secondaryValue: adv,
+                  color: '#2563eb',
+                  secondaryColor: '#f59e0b',
+                };
+              })}
+              currencySuffix={t.currencyIqd}
+              printMode
+            />
+          )}
+
+          <table className="w-full border-collapse text-xs text-center">
+            <thead>
+              <tr className="bg-slate-900 text-white">
+                <th className="p-2 border border-slate-900 text-start">{t.hrSelectEmpLabel}</th>
+                <th className="p-2 border border-slate-900">{t.hrColSalary}</th>
+                <th className="p-2 border border-slate-900">{t.hrColAdvances}</th>
+                <th className="p-2 border border-slate-900">{t.hrColLeaves}</th>
+              </tr>
+            </thead>
+            <tbody>
+              {payload.employees.map((emp) => {
+                const adv = payload.hrEntries
+                  .filter((e) => e.employeeName === emp.name && e.kind === 'advance')
+                  .reduce((s, e) => s + Number(e.amount || 0), 0);
+                const lvs = payload.hrEntries
+                  .filter((e) => e.employeeName === emp.name && e.kind === 'leave')
+                  .reduce((s, e) => s + Number(e.leaveDays || 0), 0);
+                return (
+                  <tr key={emp.id || emp.name}>
+                    <td className="p-2 border border-slate-300 text-start font-bold">{emp.name}</td>
+                    <td className="p-2 border border-slate-300 tabular-nums font-bold">
+                      {Number(emp.salary || 0).toLocaleString()} {t.currencyIqd}
+                    </td>
+                    <td className="p-2 border border-slate-300 tabular-nums text-amber-800 font-bold">
+                      {adv.toLocaleString()} {t.currencyIqd}
+                    </td>
+                    <td className="p-2 border border-slate-300 tabular-nums">{lvs}</td>
+                  </tr>
+                );
+              })}
+            </tbody>
+          </table>
+
+          {payload.hrEntries.length > 0 && (
+            <table className="w-full border-collapse text-xs text-center">
+              <thead>
+                <tr className="bg-slate-800 text-white">
+                  <th className="p-2 border border-slate-800 text-start">{t.hrSelectEmpLabel}</th>
+                  <th className="p-2 border border-slate-800">{t.adminColType}</th>
+                  <th className="p-2 border border-slate-800">{t.printColAmount}</th>
+                  <th className="p-2 border border-slate-800">{t.hrEntryDateLabel}</th>
+                  <th className="p-2 border border-slate-800 text-start">{t.hrNoteLabel}</th>
+                </tr>
+              </thead>
+              <tbody>
+                {payload.hrEntries.map((entry) => (
+                  <tr key={entry.id}>
+                    <td className="p-2 border border-slate-300 text-start font-bold">
+                      {entry.employeeName}
+                    </td>
+                    <td className="p-2 border border-slate-300 font-bold">
+                      {entry.kind === 'advance' ? t.hrKindAdvance : t.hrKindLeave}
+                    </td>
+                    <td className="p-2 border border-slate-300 tabular-nums font-bold">
+                      {entry.kind === 'advance'
+                        ? `${Number(entry.amount || 0).toLocaleString()} ${t.currencyIqd}`
+                        : `${entry.leaveDays} ${t.hrColLeaves}`}
+                    </td>
+                    <td className="p-2 border border-slate-300 tabular-nums">
+                      {entry.kind === 'leave' && entry.fromDate
+                        ? `${entry.fromDate} → ${entry.toDate || entry.fromDate}`
+                        : entry.entryDate}
+                    </td>
+                    <td className="p-2 border border-slate-300 text-start">{entry.note || '—'}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          )}
+
+          <div className="text-center pt-2 border-t border-slate-300">
+            <ProgramIconImg className="program-footer-icon mx-auto" />
+          </div>
+        </div>
+      )}
+
+      {payload.kind === 'voucher_receipt' && (
+        <div className="max-w-xl mx-auto border-2 border-slate-900 rounded-2xl p-5 sm:p-6 space-y-4 bg-white">
+          {/* Focused Receipt Header: Logo -> Hotel Name -> Document No -> Date */}
+          <div className="border-b-2 border-slate-900 pb-3 text-center space-y-1">
+            <HotelLogo
+              src={getEffectiveLogoSrc(payload.brand)}
+              alt={payload.brand.hotelName}
+              className="h-14 mb-1"
+            />
+            <div className="text-base sm:text-lg font-extrabold text-slate-900">
+              {payload.brand.hotelName || t.defaultBrandTitle}
+            </div>
+            <div className="text-xs font-extrabold font-mono-nums text-slate-800">
+              {t.printDocNumberLabel} {payload.voucher.voucherNumber}
+            </div>
+            <div className="text-xs font-bold tabular-nums text-slate-600">
+              {payload.voucher.voucherDate}
+            </div>
+          </div>
+
+          <table className="w-full border-collapse text-xs sm:text-sm">
+            <tbody>
+              <tr>
+                <td className="p-2.5 border border-slate-300 bg-slate-50 font-bold w-40">
+                  {t.printVoucherPartyLabel}
+                </td>
+                <td className="p-2.5 border border-slate-300 font-extrabold text-slate-900">
+                  {payload.voucher.partyName}
+                </td>
+              </tr>
+              <tr>
+                <td className="p-2.5 border border-slate-300 bg-slate-50 font-bold">
+                  {t.printVoucherCategoryLabel}
+                </td>
+                <td className="p-2.5 border border-slate-300 font-bold text-slate-800">
+                  {payload.voucher.category}
+                </td>
+              </tr>
+              <tr>
+                <td className="p-2.5 border border-slate-300 bg-emerald-50 font-bold text-emerald-950">
+                  {t.printColAmount}
+                </td>
+                <td className="p-2.5 border border-slate-300 bg-emerald-50/70 font-extrabold tabular-nums text-emerald-950">
+                  {Math.round(Number(payload.voucher.amount || 0)).toLocaleString()} {t.currencyDinar}
+                </td>
+              </tr>
+              <tr>
+                <td className="p-2.5 border border-slate-300 bg-slate-50 font-bold">
+                  {t.printVoucherReasonLabel}
+                </td>
+                <td className="p-2.5 border border-slate-300 text-slate-800">
+                  {payload.voucher.note || '—'}
+                </td>
+              </tr>
+              <tr>
+                <td className="p-2.5 border border-slate-300 bg-slate-50 font-bold">
+                  {t.printVoucherIssuedByLabel}
+                </td>
+                <td className="p-2.5 border border-slate-300 font-semibold text-slate-700">
+                  {payload.voucher.recordedBy || 'Admin'}
+                </td>
+              </tr>
+            </tbody>
+          </table>
+
+          <div className="grid grid-cols-2 gap-6 pt-10 pb-2 text-center text-xs">
+            <div>
+              <div className="border-t-2 border-dotted border-slate-700 pt-2 font-extrabold text-slate-900">
+                {t.printVoucherSigRecipient}
+              </div>
+              <div className="text-[11px] text-slate-600 mt-0.5">{payload.voucher.partyName}</div>
+            </div>
+            <div>
+              <div className="border-t-2 border-dotted border-slate-700 pt-2 font-extrabold text-slate-900">
+                {t.printVoucherSigAdmin}
+              </div>
+              <div className="text-[11px] text-slate-600 mt-0.5">
+                {payload.voucher.recordedBy || 'Admin'}
+              </div>
+            </div>
+          </div>
+
+          <div className="text-center pt-2 border-t border-slate-300">
+            <ProgramIconImg className="program-footer-icon mx-auto" />
+          </div>
+        </div>
+      )}
+
+      {payload.kind === 'vouchers_archive_report' && (
+        <div className="space-y-4">
+          <UnifiedPrintHeader
+            brand={payload.brand}
+            lang={activeLang}
+            title={t.printVouchersArchiveHeader}
+            subtitle={payload.periodLabel}
+            compact
+            logoOnly
+          />
+
+          <div className="grid grid-cols-2 gap-2.5 text-center text-xs">
+            <div className="border border-slate-300 rounded-lg p-2 bg-slate-50">
+              <div className="font-bold text-slate-600">
+                {tf('vchArchiveTitle', { count: payload.vouchers.length })}
+              </div>
+              <div className="font-extrabold tabular-nums mt-0.5">{payload.vouchers.length}</div>
+            </div>
+            <div className="border border-indigo-400 rounded-lg p-2 bg-indigo-50 text-indigo-950">
+              <div className="font-bold">{t.vchTotalKpi}</div>
+              <div className="font-extrabold tabular-nums mt-0.5">
+                {payload.totalAmount.toLocaleString()} {t.currencyIqd}
+              </div>
+            </div>
+          </div>
+
+          <table className="w-full border-collapse text-xs text-center">
+            <thead>
+              <tr className="bg-slate-900 text-white">
+                <th className="p-2 border border-slate-900">{t.vchNumberCol}</th>
+                <th className="p-2 border border-slate-900 text-start">{t.vchPartyLabel}</th>
+                <th className="p-2 border border-slate-900 text-start">
+                  {t.expSelectCategoryLabel}
+                </th>
+                <th className="p-2 border border-slate-900">{t.printColAmount}</th>
+                <th className="p-2 border border-slate-900">{t.expDateLabel}</th>
+                <th className="p-2 border border-slate-900">{t.vchRecordedByCol}</th>
+                <th className="p-2 border border-slate-900 text-start">{t.expNoteLabel}</th>
+              </tr>
+            </thead>
+            <tbody>
+              {payload.vouchers.map((v) => (
+                <tr key={v.id}>
+                  <td className="p-2 border border-slate-300 font-mono-nums font-bold">
+                    {v.voucherNumber}
+                  </td>
+                  <td className="p-2 border border-slate-300 text-start font-bold">
+                    {v.partyName}
+                  </td>
+                  <td className="p-2 border border-slate-300 text-start">{v.category}</td>
+                  <td className="p-2 border border-slate-300 tabular-nums font-extrabold text-indigo-900">
+                    {Math.round(Number(v.amount || 0)).toLocaleString()} {t.currencyDinar}
+                  </td>
+                  <td className="p-2 border border-slate-300 tabular-nums">{v.voucherDate}</td>
+                  <td className="p-2 border border-slate-300">{v.recordedBy}</td>
+                  <td className="p-2 border border-slate-300 text-start">{v.note || '—'}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+
+          <div className="text-center pt-2 border-t border-slate-300">
             <ProgramIconImg className="program-footer-icon mx-auto" />
           </div>
         </div>

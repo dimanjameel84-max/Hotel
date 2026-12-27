@@ -18,7 +18,9 @@ import {
   calcNightsBetweenDates,
   captureElementToPngAndShare,
   computeStoredRoomPricing,
+  formatFloorLabel,
   hasBookingOverlap,
+  normalizeFloorValue,
   parseNumericValue,
   SoundFX,
 } from '../lib/utils';
@@ -43,6 +45,16 @@ export const TransferGuestModal: React.FC<{
   showAlert: (title: string, msg: string, tone: 'info' | 'success' | 'warn' | 'error') => void;
 }> = ({ open, rooms, onClose, onCaptureUndo, onStateUpdated, showAlert }) => {
   const { t, tf, trType, trError } = useI18n();
+  const floorTag = (floor?: string) => {
+    const f = normalizeFloorValue(floor);
+    if (!f) return '';
+    return ` [${formatFloorLabel(f, {
+      ground: t.adminFloorGround,
+      mezzanine: t.adminFloorMezzanine,
+      floorPrefix: t.adminFloorPrefix,
+      unassigned: t.adminFloorUnassigned,
+    })}]`;
+  };
   const occupied = rooms.filter((r) => String(r.status || '').trim() === 'مشغولة');
   const available = rooms.filter((r) => String(r.status || 'متاحة').trim() === 'متاحة');
   const [srcRow, setSrcRow] = useState<number>(0);
@@ -124,7 +136,7 @@ export const TransferGuestModal: React.FC<{
             >
               {occupied.map((r) => (
                 <option key={r.rowIndex} value={r.rowIndex}>
-                  {t.publicRoomUnit} {r.number} — {r.guestName || '-'}
+                  {t.publicRoomUnit} {r.number}{floorTag(r.floor)} — {r.guestName || '-'}
                   {r.companyName ? ` (${r.companyName})` : ''}
                 </option>
               ))}
@@ -162,7 +174,7 @@ export const TransferGuestModal: React.FC<{
               ) : (
                 available.map((r) => (
                   <option key={r.rowIndex} value={r.rowIndex}>
-                    {t.publicRoomUnit} {r.number} ({trType(r.type)} | {r.beds})
+                    {t.publicRoomUnit} {r.number}{floorTag(r.floor)} ({trType(r.type)} | {r.beds})
                   </option>
                 ))
               )}
@@ -197,6 +209,16 @@ export const TransferReservationModal: React.FC<{
   showAlert: (title: string, msg: string, tone: 'info' | 'success' | 'warn' | 'error') => void;
 }> = ({ open, rooms, onClose, onCaptureUndo, onStateUpdated, showAlert }) => {
   const { t, tf, trStatus, trType, trError } = useI18n();
+  const floorTag = (floor?: string) => {
+    const f = normalizeFloorValue(floor);
+    if (!f) return '';
+    return ` [${formatFloorLabel(f, {
+      ground: t.adminFloorGround,
+      mezzanine: t.adminFloorMezzanine,
+      floorPrefix: t.adminFloorPrefix,
+      unassigned: t.adminFloorUnassigned,
+    })}]`;
+  };
   const reserved = rooms.filter((r) => r.hasBooking);
   const targets = rooms.filter(
     (r) => String(r.status || 'متاحة').trim() !== 'تحت الصيانة' && !r.hasBooking
@@ -305,7 +327,7 @@ export const TransferReservationModal: React.FC<{
               >
                 {reserved.map((r) => (
                   <option key={r.rowIndex} value={r.rowIndex}>
-                    {t.publicRoomUnit} {r.number} — {r.bookingCustomer || '-'}
+                    {t.publicRoomUnit} {r.number}{floorTag(r.floor)} — {r.bookingCustomer || '-'}
                   </option>
                 ))}
               </select>
@@ -340,7 +362,7 @@ export const TransferReservationModal: React.FC<{
                 ) : (
                   targets.map((r) => (
                     <option key={r.rowIndex} value={r.rowIndex}>
-                      {t.publicRoomUnit} {r.number} ({trType(r.type)} |{' '}
+                      {t.publicRoomUnit} {r.number}{floorTag(r.floor)} ({trType(r.type)} |{' '}
                       {trStatus(r.status || 'متاحة')}
                       {r.status === 'مشغولة'
                         ? ` — ${r.guestName || t.trResOccupiedGuestFallback}`
@@ -1006,26 +1028,19 @@ export const CompanyGroupReportModal: React.FC<{
             {mapped.map((rm) => (
               <div
                 key={rm.number}
-                className="border border-slate-800 bg-slate-50 rounded-lg p-2.5 text-xs space-y-1"
+                className="border border-slate-800 bg-slate-50 rounded-lg p-2.5 text-xs space-y-1.5"
               >
-                <div className="flex justify-between font-bold border-b border-slate-300 pb-1">
-                  <span>
-                    {docI18n.t.publicRoomUnit} {rm.number}
-                  </span>
-                  <span>{docI18n.trType(rm.type)}</span>
+                <div className="font-bold border-b border-slate-300 pb-1">
+                  {docI18n.t.publicRoomUnit} {rm.number}
                 </div>
                 <div>
                   <strong>{docI18n.t.printGuestCol}</strong> {rm.guestName || '-'}
                 </div>
-                <div>
-                  <strong>{docI18n.t.printGuestsCol}</strong> {rm.guestsCount} ·{' '}
-                  <strong>{docI18n.t.printNightsCol}</strong> {rm.nights}
-                </div>
-                <div className="text-slate-600">
-                  {rm.fromDate || '-'} {docI18n.t.printToWord} {rm.toDate || '-'}
+                <div className="tabular-nums">
+                  <strong>{docI18n.t.printGuestsCol}</strong> {rm.guestsCount}
                 </div>
                 <div className="font-extrabold text-emerald-800 border-t border-slate-300 pt-1 tabular-nums">
-                  {docI18n.t.printRoomTotalLine} {rm.roomTotal.toLocaleString()} {docI18n.t.currencyIqd}
+                  {docI18n.t.archRoomTotalShort} {rm.roomTotal.toLocaleString()} {docI18n.t.currencyIqd}
                 </div>
               </div>
             ))}
@@ -1175,12 +1190,21 @@ export const ArchivedGroupsModal: React.FC<{
       } else {
         setCaptureData(data);
         setTimeout(async () => {
-          await captureElementToPngAndShare(
-            captureRef.current,
-            `archive-group-${data.groupName}.png`,
-            brand.hotelPhone
-          );
-          setBusyKey('');
+          try {
+            await captureElementToPngAndShare(
+              captureRef.current,
+              `archive-group-${data.groupName}.png`,
+              brand.hotelPhone
+            );
+          } catch (err) {
+            showAlert(
+              t.error,
+              err instanceof Error ? trError(err.message) : t.archErrLoadDetails,
+              'error'
+            );
+          } finally {
+            setBusyKey('');
+          }
         }, 90);
         return;
       }
@@ -1317,23 +1341,16 @@ export const ArchivedGroupsModal: React.FC<{
               {captureData.rooms.map((rm) => (
                 <div
                   key={`${rm.number}-${rm.guestName}`}
-                  className="border border-slate-800 bg-slate-50 rounded-lg p-2.5 text-xs space-y-1"
+                  className="border border-slate-800 bg-slate-50 rounded-lg p-2.5 text-xs space-y-1.5"
                 >
-                  <div className="flex justify-between font-bold border-b border-slate-300 pb-1">
-                    <span>
-                      {docI18n.t.publicRoomUnit} {rm.number}
-                    </span>
-                    <span>{docI18n.trType(rm.type)}</span>
+                  <div className="font-bold border-b border-slate-300 pb-1">
+                    {docI18n.t.publicRoomUnit} {rm.number}
                   </div>
                   <div>
-                    <strong>{docI18n.t.printGuestCol}</strong> {rm.guestName}
+                    <strong>{docI18n.t.printGuestCol}</strong> {rm.guestName || '-'}
                   </div>
-                  <div>
-                    <strong>{docI18n.t.printGuestsCol}</strong> {rm.guestsCount} ·{' '}
-                    <strong>{docI18n.t.printNightsCol}</strong> {rm.nights}
-                  </div>
-                  <div className="text-slate-600">
-                    {rm.fromDate} {docI18n.t.printToWord} {rm.toDate}
+                  <div className="tabular-nums">
+                    <strong>{docI18n.t.printGuestsCol}</strong> {rm.guestsCount}
                   </div>
                   <div className="font-extrabold text-emerald-800 border-t border-slate-300 pt-1 tabular-nums">
                     {docI18n.t.archRoomTotalShort} {rm.roomTotal.toLocaleString()} {docI18n.t.currencyIqd}

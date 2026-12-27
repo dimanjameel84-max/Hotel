@@ -1,7 +1,6 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   Activity,
-  Archive,
   BedDouble,
   Database,
   FileSpreadsheet,
@@ -20,7 +19,7 @@ interface Props {
   showAlert: (title: string, msg: string, tone: 'info' | 'success' | 'warn' | 'error') => void;
 }
 
-type DataTab = 'logs' | 'archive' | 'rooms';
+type DataTab = 'logs' | 'rooms';
 
 function downloadTextFile(filename: string, content: string, mimeType: string) {
   const blob = new Blob([content], { type: mimeType });
@@ -43,12 +42,13 @@ function escapeCsvCell(val: unknown): string {
 }
 
 export const AdminFirebaseDataModal: React.FC<Props> = ({ open, onClose, showAlert }) => {
-  const { t, tf, trStatus, trType, trPayment, trError, isRtl } = useI18n();
+  const { t, tf, trStatus, trType, trError, isRtl } = useI18n();
   const [loading, setLoading] = useState(false);
   const [data, setData] = useState<AdminFirebaseDataResponse | null>(null);
   const [activeTab, setActiveTab] = useState<DataTab>('logs');
   const [searchQuery, setSearchQuery] = useState('');
   const [categoryFilter, setCategoryFilter] = useState<'ALL' | AuditLogCategory>('ALL');
+  const [actorFilter, setActorFilter] = useState<string>('ALL');
 
   const categoryLabels: Record<'ALL' | AuditLogCategory, string> = useMemo(
     () => ({
@@ -57,6 +57,7 @@ export const AdminFirebaseDataModal: React.FC<Props> = ({ open, onClose, showAle
       extend: t.auditCatExtend,
       checkout: t.auditCatCheckout,
       booking: t.auditCatBooking,
+      license: t.auditCatLicense,
     }),
     [t]
   );
@@ -83,28 +84,44 @@ export const AdminFirebaseDataModal: React.FC<Props> = ({ open, onClose, showAle
     }
   }, [open, loadData]);
 
+  const actorOptions = useMemo(() => {
+    const seen = new Set<string>();
+    const list: string[] = [];
+    if (data?.employees) {
+      for (const emp of data.employees) {
+        const name = String(emp.name || '').trim();
+        if (name && !seen.has(name)) {
+          seen.add(name);
+          list.push(name);
+        }
+      }
+    }
+    if (data?.auditLogs) {
+      for (const log of data.auditLogs) {
+        const name = String(log.actorName || '').trim();
+        if (name && !seen.has(name)) {
+          seen.add(name);
+          list.push(name);
+        }
+      }
+    }
+    return list;
+  }, [data]);
+
   const filteredLogs = useMemo(() => {
     if (!data) return [];
     const q = searchQuery.trim().toLowerCase();
     return data.auditLogs.filter((item) => {
       if (categoryFilter !== 'ALL' && item.category !== categoryFilter) return false;
+      if (actorFilter !== 'ALL' && String(item.actorName || '').trim() !== actorFilter) {
+        return false;
+      }
       if (!q) return true;
       const hay =
         `${item.action} ${item.actorName} ${item.target} ${item.details} ${item.timestampDisplay}`.toLowerCase();
       return hay.includes(q);
     });
-  }, [data, searchQuery, categoryFilter]);
-
-  const filteredArchive = useMemo(() => {
-    if (!data) return [];
-    const q = searchQuery.trim().toLowerCase();
-    if (!q) return data.archive;
-    return data.archive.filter((a) => {
-      const hay =
-        `${a.roomNumber} ${a.guestName} ${a.companyName} ${a.phone} ${a.checkedOutBy} ${a.lastModifiedBy} ${a.paymentMethod || ''}`.toLowerCase();
-      return hay.includes(q);
-    });
-  }, [data, searchQuery]);
+  }, [data, searchQuery, categoryFilter, actorFilter]);
 
   const filteredRooms = useMemo(() => {
     if (!data) return [];
@@ -134,23 +151,6 @@ export const AdminFirebaseDataModal: React.FC<Props> = ({ open, onClose, showAle
         l.actorRole,
         l.target,
         l.details,
-      ]);
-    } else if (activeTab === 'archive') {
-      headers = t.csvArchiveHeaders.split('|');
-      rows = filteredArchive.map((a) => [
-        a.roomNumber,
-        trType(a.roomType),
-        a.guestName,
-        a.companyName,
-        a.phone,
-        a.fromDate,
-        a.toDate,
-        String(a.nights),
-        String(a.totalAmount ?? ''),
-        String(a.paidAmount ?? ''),
-        trPayment(String(a.paymentMethod ?? '')),
-        a.checkedOutBy,
-        a.lastModifiedBy,
       ]);
     } else {
       headers = t.csvRoomHeaders.split('|');
@@ -214,10 +214,10 @@ export const AdminFirebaseDataModal: React.FC<Props> = ({ open, onClose, showAle
           </button>
         </div>
 
-        {/* Info & Actions Bar (Employees only) */}
+        {/* Info & Actions Bar */}
         <div className="px-4 sm:px-5 py-3 border-b border-[var(--theme-border-soft)] bg-[var(--theme-surface-light)] flex flex-wrap items-center justify-between gap-2.5 text-xs">
           <div className="flex flex-wrap items-center gap-3">
-            <span className="inline-flex items-center gap-1.5 font-bold px-2.5 py-1 rounded-lg bg-[var(--app-surface)] border border-[var(--theme-border-soft)] text-[var(--theme-text-main)]">
+            <span className="inline-flex items-center gap-1.5 font-bold text-[var(--theme-text-main)] px-3 py-1 rounded-lg bg-[var(--app-surface)] border border-[var(--theme-border-soft)] tabular-nums">
               <Users className="w-3.5 h-3.5 text-[var(--theme-accent-primary)]" />
               <span>{t.auditEmployeesLabel} {data?.employees.length ?? 0}</span>
             </span>
@@ -245,7 +245,7 @@ export const AdminFirebaseDataModal: React.FC<Props> = ({ open, onClose, showAle
           </div>
         </div>
 
-        {/* Tabs & Search */}
+        {/* Tabs & Search + Staff Filter */}
         <div className="px-4 sm:px-5 py-3 border-b border-[var(--theme-border-soft)] space-y-2.5">
           <div className="flex flex-wrap items-center gap-2">
             <button
@@ -262,18 +262,6 @@ export const AdminFirebaseDataModal: React.FC<Props> = ({ open, onClose, showAle
             </button>
             <button
               type="button"
-              onClick={() => setActiveTab('archive')}
-              className={`px-3.5 py-2 rounded-xl text-xs font-extrabold inline-flex items-center gap-1.5 cursor-pointer ${
-                activeTab === 'archive'
-                  ? 'btn-grad-primary'
-                  : 'hotel-subtle-box text-[var(--theme-text-main)]'
-              }`}
-            >
-              <Archive className="w-3.5 h-3.5" />
-              <span>{tf('auditTabArchive', { count: data?.archive.length ?? 0 })}</span>
-            </button>
-            <button
-              type="button"
               onClick={() => setActiveTab('rooms')}
               className={`px-3.5 py-2 rounded-xl text-xs font-extrabold inline-flex items-center gap-1.5 cursor-pointer ${
                 activeTab === 'rooms'
@@ -287,7 +275,7 @@ export const AdminFirebaseDataModal: React.FC<Props> = ({ open, onClose, showAle
           </div>
 
           <div className="grid grid-cols-1 sm:grid-cols-12 gap-2">
-            <div className={`relative ${activeTab === 'logs' ? 'sm:col-span-8' : 'sm:col-span-12'}`}>
+            <div className={`relative ${activeTab === 'logs' ? 'sm:col-span-6' : 'sm:col-span-12'}`}>
               <Search className="w-4 h-4 text-[var(--theme-text-muted)] absolute start-3 top-1/2 -translate-y-1/2 pointer-events-none" />
               <input
                 type="text"
@@ -298,19 +286,35 @@ export const AdminFirebaseDataModal: React.FC<Props> = ({ open, onClose, showAle
               />
             </div>
             {activeTab === 'logs' && (
-              <div className="sm:col-span-4">
-                <select
-                  value={categoryFilter}
-                  onChange={(e) => setCategoryFilter(e.target.value as 'ALL' | AuditLogCategory)}
-                  className="hotel-select w-full px-3 py-2 text-xs font-bold"
-                >
-                  {(Object.keys(categoryLabels) as Array<'ALL' | AuditLogCategory>).map((k) => (
-                    <option key={k} value={k}>
-                      {categoryLabels[k]}
-                    </option>
-                  ))}
-                </select>
-              </div>
+              <>
+                <div className="sm:col-span-3">
+                  <select
+                    value={categoryFilter}
+                    onChange={(e) => setCategoryFilter(e.target.value as 'ALL' | AuditLogCategory)}
+                    className="hotel-select w-full px-3 py-2 text-xs font-bold"
+                  >
+                    {(Object.keys(categoryLabels) as Array<'ALL' | AuditLogCategory>).map((k) => (
+                      <option key={k} value={k}>
+                        {categoryLabels[k]}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+                <div className="sm:col-span-3">
+                  <select
+                    value={actorFilter}
+                    onChange={(e) => setActorFilter(e.target.value)}
+                    className="hotel-select w-full px-3 py-2 text-xs font-bold"
+                  >
+                    <option value="ALL">{t.auditActorAll}</option>
+                    {actorOptions.map((name) => (
+                      <option key={name} value={name}>
+                        {name}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              </>
             )}
           </div>
         </div>
@@ -349,7 +353,10 @@ export const AdminFirebaseDataModal: React.FC<Props> = ({ open, onClose, showAle
                       ) : (
                         filteredLogs.map((log) => (
                           <tr key={log.id} className="hover:bg-[var(--theme-surface-light)]/60">
-                            <td className="py-2.5 px-3 font-mono-nums whitespace-nowrap text-[11px] text-[var(--theme-text-muted)]" dir="ltr">
+                            <td
+                              className="py-2.5 px-3 font-mono-nums whitespace-nowrap text-[11px] text-[var(--theme-text-muted)]"
+                              dir="ltr"
+                            >
                               {log.timestampDisplay || '-'}
                             </td>
                             <td className="py-2.5 px-3 whitespace-nowrap">
@@ -384,83 +391,7 @@ export const AdminFirebaseDataModal: React.FC<Props> = ({ open, onClose, showAle
                 </div>
               )}
 
-              {/* Tab 2: Checkout Archive */}
-              {activeTab === 'archive' && (
-                <div className="overflow-x-auto rounded-xl border border-[var(--theme-border-soft)]">
-                  <table className="w-full text-start text-xs">
-                    <thead className="bg-[var(--theme-surface-light)] border-b border-[var(--theme-border-soft)] font-extrabold">
-                      <tr>
-                        <th className="py-2.5 px-3">{t.adminColRoomShort}</th>
-                        <th className="py-2.5 px-3">{t.auditColGuestCompany}</th>
-                        <th className="py-2.5 px-3">{t.auditColPeriod}</th>
-                        <th className="py-2.5 px-3">{t.auditColAmountPay}</th>
-                        <th className="py-2.5 px-3">{t.auditColTrack}</th>
-                      </tr>
-                    </thead>
-                    <tbody className="divide-y divide-[var(--theme-border-soft)]">
-                      {filteredArchive.length === 0 ? (
-                        <tr>
-                          <td colSpan={5} className="py-10 text-center text-[var(--theme-text-muted)]">
-                            {t.auditNoArchive}
-                          </td>
-                        </tr>
-                      ) : (
-                        filteredArchive.map((a) => (
-                          <tr key={a.id} className="hover:bg-[var(--theme-surface-light)]/60">
-                            <td className="py-2.5 px-3 font-extrabold whitespace-nowrap">
-                              {t.publicRoomUnit} {a.roomNumber}
-                              <span className="block text-[10px] font-normal text-[var(--theme-text-muted)]">
-                                {trType(a.roomType)}
-                              </span>
-                            </td>
-                            <td className="py-2.5 px-3">
-                              <div className="font-bold">{a.guestName || '-'}</div>
-                              {a.companyName && (
-                                <div className="text-[11px] text-amber-700 dark:text-amber-300 font-bold">
-                                  {t.auditCompanyInline} {a.companyName}
-                                </div>
-                              )}
-                              {a.phone && (
-                                <div className="text-[11px] font-mono-nums text-[var(--theme-text-muted)]" dir="ltr">
-                                  {a.phone}
-                                </div>
-                              )}
-                            </td>
-                            <td className="py-2.5 px-3 tabular-nums whitespace-nowrap text-[11px]">
-                              <div>{a.fromDate || '-'} {dirArrow} {a.toDate || '-'}</div>
-                              <div className="text-[var(--theme-text-muted)]">
-                                {a.nights} {t.nightSingle} • {a.guestsCount} {t.guestsUnit}
-                              </div>
-                            </td>
-                            <td className="py-2.5 px-3 tabular-nums whitespace-nowrap">
-                              <div className="font-extrabold text-emerald-600 dark:text-emerald-400">
-                                {typeof a.totalAmount === 'number'
-                                  ? `${a.totalAmount.toLocaleString()} ${t.currencyIqd}`
-                                  : a.totalDisplay}
-                              </div>
-                              <div className="text-[11px] text-[var(--theme-text-muted)]">
-                                {trPayment(a.paymentMethod || 'نقدي')}
-                              </div>
-                            </td>
-                            <td className="py-2.5 px-3 text-[11px] space-y-1 max-w-xs">
-                              {a.checkedOutBy && (
-                                <div className="font-bold">{t.auditCheckoutBy} {a.checkedOutBy}</div>
-                              )}
-                              {a.lastModifiedBy && (
-                                <div className="text-[var(--theme-text-muted)]">
-                                  {t.auditTrackBy} {a.lastModifiedBy}
-                                </div>
-                              )}
-                            </td>
-                          </tr>
-                        ))
-                      )}
-                    </tbody>
-                  </table>
-                </div>
-              )}
-
-              {/* Tab 3: Live Rooms Snapshot */}
+              {/* Tab 2: Live Rooms Snapshot */}
               {activeTab === 'rooms' && (
                 <div className="overflow-x-auto rounded-xl border border-[var(--theme-border-soft)]">
                   <table className="w-full text-start text-xs">
@@ -484,7 +415,9 @@ export const AdminFirebaseDataModal: React.FC<Props> = ({ open, onClose, showAle
                         filteredRooms.map((r) => (
                           <tr key={r.id} className="hover:bg-[var(--theme-surface-light)]/60">
                             <td className="py-2.5 px-3 whitespace-nowrap">
-                              <div className="font-extrabold">{t.publicRoomUnit} {r.number}</div>
+                              <div className="font-extrabold">
+                                {t.publicRoomUnit} {r.number}
+                              </div>
                               <div className="text-[11px] text-[var(--theme-text-muted)]">
                                 {trType(r.type)} • {tf('publicBedsCountLabel', { beds: r.beds })}
                               </div>
@@ -496,7 +429,11 @@ export const AdminFirebaseDataModal: React.FC<Props> = ({ open, onClose, showAle
                               {r.status === 'مشغولة' ? (
                                 <>
                                   <div className="font-bold">{r.guestName || '-'}</div>
-                                  {r.companyName && <div>{t.auditCompanyShort} {r.companyName}</div>}
+                                  {r.companyName && (
+                                    <div>
+                                      {t.auditCompanyShort} {r.companyName}
+                                    </div>
+                                  )}
                                   <div className="text-[var(--theme-text-muted)] tabular-nums">
                                     {r.fromDate || '-'} {dirArrow} {r.toDate || '-'}
                                   </div>

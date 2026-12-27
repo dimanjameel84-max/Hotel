@@ -1,5 +1,5 @@
-import React, { useEffect, useState } from 'react';
-import { KeyRound, ShieldCheck } from 'lucide-react';
+import React, { useCallback, useEffect, useState } from 'react';
+import { KeyRound, ShieldAlert, ShieldCheck } from 'lucide-react';
 import { api, authHelpers } from '../lib/api';
 import { useI18n } from '../lib/i18n';
 import { extractFriendlyErrorMessage, SoundFX } from '../lib/utils';
@@ -7,6 +7,7 @@ import type { AppStateResponse } from '../types';
 
 interface Props {
   open: boolean;
+  hotelId?: string;
   hotelName?: string;
   onClose: () => void;
   onLicenseUpdated: () => void;
@@ -16,29 +17,55 @@ interface Props {
 
 export const DeveloperModal: React.FC<Props> = ({
   open,
+  hotelId,
+  hotelName,
   onClose,
   onLicenseUpdated,
   showAlert,
 }) => {
   const { t, tf, trError } = useI18n();
-  const [googleSignedIn, setGoogleSignedIn] = useState(true);
-  const [devPass, setDevPass] = useState('');
+  const [loadingStatus, setLoadingStatus] = useState(false);
+  const [googleSignedIn, setGoogleSignedIn] = useState(false);
+  const [isDeveloper, setIsDeveloper] = useState(false);
+  const [signedEmail, setSignedEmail] = useState('');
+  const [targetHotelId, setTargetHotelId] = useState(hotelId || '');
+  const [targetHotelName, setTargetHotelName] = useState(hotelName || '');
   const [verified, setVerified] = useState(false);
   const [expiryDate, setExpiryDate] = useState('');
   const [isActive, setIsActive] = useState(true);
   const [busy, setBusy] = useState(false);
 
+  const loadDeveloperLicense = useCallback(async () => {
+    setLoadingStatus(true);
+    setVerified(false);
+    try {
+      const s = await api.getDevStatus();
+      setGoogleSignedIn(Boolean(s.googleSignedIn));
+      setIsDeveloper(Boolean(s.isDeveloper));
+      setSignedEmail(s.email || '');
+      if (s.googleSignedIn && s.isDeveloper) {
+        const res = await api.checkDeveloperAccess();
+        if (res.success) {
+          setVerified(true);
+          setTargetHotelId(res.hotelId || hotelId || '');
+          setTargetHotelName(res.hotelName || hotelName || '');
+          setExpiryDate(res.expiryDate || '');
+          setIsActive(res.isActive !== false);
+        }
+      }
+    } catch {
+      setVerified(false);
+    } finally {
+      setLoadingStatus(false);
+    }
+  }, [hotelId, hotelName]);
+
   useEffect(() => {
     if (!open) return;
-    setVerified(false);
-    setDevPass('');
-    api
-      .getDevStatus()
-      .then((s) => {
-        setGoogleSignedIn(s.googleSignedIn !== false);
-      })
-      .catch(() => undefined);
-  }, [open]);
+    setTargetHotelId(hotelId || '');
+    setTargetHotelName(hotelName || '');
+    loadDeveloperLicense();
+  }, [open, hotelId, hotelName, loadDeveloperLicense]);
 
   if (!open) return null;
 
@@ -46,8 +73,7 @@ export const DeveloperModal: React.FC<Props> = ({
     setBusy(true);
     try {
       await authHelpers.ensureGoogleSignedIn();
-      const s = await api.getDevStatus();
-      setGoogleSignedIn(s.googleSignedIn !== false);
+      await loadDeveloperLicense();
     } catch (err) {
       showAlert(t.error, extractFriendlyErrorMessage(err, t.googleSignInErrorMsg), 'error');
     } finally {
@@ -55,19 +81,13 @@ export const DeveloperModal: React.FC<Props> = ({
     }
   };
 
-  const handleVerify = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!devPass.trim()) return showAlert(t.notice, t.devWarnEnterPass, 'warn');
+  const handleSwitchDeveloperAccount = async () => {
     setBusy(true);
     try {
-      const res = await api.checkDeveloperAccess(devPass);
-      if (res.success) {
-        setVerified(true);
-        setExpiryDate(res.expiryDate || '');
-        setIsActive(res.isActive !== false);
-      }
+      await authHelpers.switchDeveloperGoogleAccount();
+      await loadDeveloperLicense();
     } catch (err) {
-      showAlert(t.devErrVerifyTitle, extractFriendlyErrorMessage(err, t.devErrVerifyMsg), 'error');
+      showAlert(t.error, extractFriendlyErrorMessage(err, t.googleSignInErrorMsg), 'error');
     } finally {
       setBusy(false);
     }
@@ -79,7 +99,6 @@ export const DeveloperModal: React.FC<Props> = ({
     try {
       const res = await api.setDeveloperExpiry({
         newExpiryDate: expiryDate,
-        devPassword: devPass,
         isActive,
       });
       SoundFX.playOperation();
@@ -92,6 +111,9 @@ export const DeveloperModal: React.FC<Props> = ({
       setBusy(false);
     }
   };
+
+  const resolvedHotelId = targetHotelId || hotelId || '';
+  const resolvedHotelName = targetHotelName || hotelName || '';
 
   return (
     <div
@@ -118,7 +140,28 @@ export const DeveloperModal: React.FC<Props> = ({
         </div>
 
         <div className="p-5 overflow-y-auto space-y-4">
-          {!googleSignedIn ? (
+          {resolvedHotelId && (
+            <div className="hotel-subtle-box p-3 text-xs space-y-1">
+              <div className="font-bold text-[var(--theme-text-muted)]">
+                {t.devTargetHotelLabel}
+              </div>
+              {resolvedHotelName && (
+                <div className="font-extrabold text-sm text-[var(--theme-text-main)]">
+                  {resolvedHotelName}
+                </div>
+              )}
+              <div className="font-mono-nums text-[11px] text-[var(--theme-text-muted)] truncate" dir="ltr">
+                {resolvedHotelId}
+              </div>
+            </div>
+          )}
+
+          {loadingStatus ? (
+            <div className="py-6 text-center">
+              <div className="w-8 h-8 border-4 border-[var(--theme-accent-primary)] border-t-transparent rounded-full animate-spin mx-auto mb-2" />
+              <p className="text-xs font-bold text-[var(--theme-text-muted)] mb-0">{t.loading}</p>
+            </div>
+          ) : !googleSignedIn ? (
             <div className="space-y-4 text-center">
               <p className="text-xs text-[var(--theme-text-muted)] leading-relaxed">
                 {t.devGoogleLead}
@@ -132,33 +175,59 @@ export const DeveloperModal: React.FC<Props> = ({
                 {t.welcomeGoogleBtn}
               </button>
             </div>
-          ) : !verified ? (
-            <form onSubmit={handleVerify} className="space-y-4">
-              <div>
-                <label className="block text-xs font-bold mb-1.5">{t.devPassLabel}</label>
-                <input
-                  type="password"
-                  autoFocus
-                  value={devPass}
-                  onChange={(e) => setDevPass(e.target.value)}
-                  className="hotel-input w-full px-3.5 py-2.5 text-sm"
-                  placeholder={t.devPassPh}
-                />
-              </div>
+          ) : !isDeveloper ? (
+            <div className="space-y-4 text-center">
+              <ShieldAlert className="w-9 h-9 text-amber-500 mx-auto" />
+              {signedEmail && (
+                <div className="text-xs">
+                  <span className="text-[var(--theme-text-muted)]">{t.devSignedInAs} </span>
+                  <span className="font-bold font-mono-nums" dir="ltr">
+                    {signedEmail}
+                  </span>
+                </div>
+              )}
+              <p className="text-xs text-rose-600 dark:text-rose-400 font-bold leading-relaxed">
+                {t.devUnauthorizedLead}
+              </p>
               <button
-                type="submit"
+                type="button"
                 disabled={busy}
-                className="btn-grad-secondary w-full min-h-[44px] text-sm font-bold disabled:opacity-60"
+                onClick={handleSwitchDeveloperAccount}
+                className="btn-grad-primary w-full min-h-[44px] text-sm font-bold disabled:opacity-60"
               >
-                {t.devVerifyBtn}
+                {t.devSwitchAccountBtn}
               </button>
-            </form>
+            </div>
+          ) : !verified ? (
+            <div className="space-y-3 text-center">
+              <p className="text-xs text-[var(--theme-text-muted)] leading-relaxed">
+                {t.devNoHotelSelected}
+              </p>
+              <button
+                type="button"
+                disabled={busy}
+                onClick={handleSwitchDeveloperAccount}
+                className="btn-grad-secondary w-full min-h-[42px] text-xs font-bold disabled:opacity-60"
+              >
+                {t.devSwitchAccountBtn}
+              </button>
+            </div>
           ) : (
             <form onSubmit={handleSaveExpiry} className="space-y-4">
-              <p className="text-emerald-600 dark:text-emerald-400 font-bold text-xs flex items-center gap-1.5 mb-0">
-                <ShieldCheck className="w-4 h-4" />
-                <span>{t.devVerifiedOk}</span>
-              </p>
+              <div className="flex items-center justify-between gap-2 flex-wrap">
+                <p className="text-emerald-600 dark:text-emerald-400 font-bold text-xs flex items-center gap-1.5 mb-0">
+                  <ShieldCheck className="w-4 h-4" />
+                  <span>{t.devVerifiedOk}</span>
+                </p>
+                <button
+                  type="button"
+                  disabled={busy}
+                  onClick={handleSwitchDeveloperAccount}
+                  className="text-[11px] font-bold text-[var(--theme-accent-primary)] hover:underline cursor-pointer"
+                >
+                  {t.devSwitchAccountBtn}
+                </button>
+              </div>
 
               <div className="hotel-subtle-box p-3 text-xs flex items-center justify-between gap-2">
                 <span className="font-bold text-[var(--theme-text-muted)]">{t.devCurrentStatus}</span>

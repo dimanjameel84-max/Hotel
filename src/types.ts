@@ -15,8 +15,55 @@ export type PaymentMethod = 'نقدي' | 'FIB' | 'Zaincash' | 'Fastpay' | 'Qcard
 
 export type ColorTheme = 'navy' | 'warm' | 'dark';
 
+export type EmployeeAccessRole = 'full' | 'reception' | 'housekeeping' | 'accountant';
+
 export interface EmployeePublic {
+  id?: string;
   name: string;
+  salary?: number;
+  accessRole?: EmployeeAccessRole;
+}
+
+export interface ExpenseRecord {
+  id: string;
+  category: string;
+  amount: number;
+  expenseDate: string;
+  note: string;
+  recordedBy?: string;
+  voucherId?: string;
+}
+
+export interface VoucherRecord {
+  id: string;
+  voucherNumber: string;
+  partyName: string;
+  category: string;
+  amount: number;
+  voucherDate: string;
+  note: string;
+  recordedBy: string;
+  linkedExpenseId?: string;
+}
+
+export type HrEntryKind = 'advance' | 'leave';
+
+export interface HrEntry {
+  id: string;
+  employeeName: string;
+  kind: HrEntryKind;
+  amount: number;
+  leaveDays: number;
+  fromDate: string;
+  toDate: string;
+  entryDate: string;
+  note: string;
+}
+
+export interface ExpenseCategorySummary {
+  category: string;
+  totalAmount: number;
+  count: number;
 }
 
 export interface KnownGuest {
@@ -31,6 +78,7 @@ export interface RoomData {
   number: string;
   type: RoomType | string;
   beds: string;
+  floor?: string;
   status: RoomStatus | string;
   fromDate: string;
   toDate: string;
@@ -67,6 +115,7 @@ export interface PublicRoomData {
   number: string;
   type: string;
   beds: string;
+  floor?: string;
   status: 'متاحة';
   hasBooking: boolean;
   images: string[];
@@ -91,6 +140,8 @@ export interface ArchiveRecord {
   totalAmount?: number | '';
   paidAmount: number | '';
   remainingAmount: number | '';
+  latePenalty?: number;
+  fines?: number;
   paymentMethod?: PaymentMethod | string;
   notes: string;
   lastModifiedBy: string;
@@ -154,6 +205,8 @@ export interface HotelBrandInfo {
   hasCustomLogo?: boolean;
   hasCustomBarcode?: boolean;
   hasLocationQr?: boolean;
+  hideLoginButton?: boolean;
+  hideServicesButton?: boolean;
   appWebUrl?: string;
 }
 
@@ -171,6 +224,11 @@ export interface AppStateResponse extends HotelBrandInfo {
   rooms: RoomData[];
   knownGuests?: KnownGuest[];
   playConfig?: PlayStoreConfig;
+  taxPercent?: number;
+  expenseCategories?: string[];
+  expenses?: ExpenseRecord[];
+  hrEntries?: HrEntry[];
+  vouchers?: VoucherRecord[];
   appWebUrl?: string;
 }
 
@@ -194,13 +252,37 @@ export interface CheckoutReportRoomRow {
   totalAmount: number;
 }
 
+export interface CheckoutReportEmployeeRow {
+  name: string;
+  count: number;
+  totalAmount: number;
+  byPayment?: Record<string, number>;
+  salary?: number;
+  advancesTotal?: number;
+  leaveDaysTotal?: number;
+}
+
 export interface CheckoutReportResponse {
   rooms: CheckoutReportRoomRow[];
+  employees?: CheckoutReportEmployeeRow[];
   grandTotalCount: number;
   grandTotalAmount: number;
+  totalLatePenalty?: number;
+  totalFines?: number;
   paymentSummary?: Record<string, number>;
   activeAdvanceSummary?: Record<string, number>;
   activeAdvanceTotal?: number;
+  expenses?: ExpenseRecord[];
+  expensesByCategory?: ExpenseCategorySummary[];
+  totalExpenses?: number;
+  hrAdvances?: HrEntry[];
+  hrLeaves?: HrEntry[];
+  totalAdvances?: number;
+  totalSalaries?: number;
+  taxPercent?: number;
+  profitBeforeTax?: number;
+  taxAmount?: number;
+  netProfit?: number;
 }
 
 export interface UndoSnapshotPayload {
@@ -221,7 +303,8 @@ export type AuditLogCategory =
   | 'checkin'
   | 'extend'
   | 'checkout'
-  | 'booking';
+  | 'booking'
+  | 'license';
 
 export interface AuditLogRecord {
   id: string;
@@ -253,3 +336,48 @@ export interface AdminFirebaseDataResponse {
   employees: EmployeePublic[];
 }
 
+export type ServiceRequestSender = 'guest' | 'staff';
+
+export type ServiceRequestCategory =
+  | 'cleaning'
+  | 'towels'
+  | 'water'
+  | 'maintenance'
+  | 'food'
+  | 'checkout'
+  | 'other';
+
+export type ServiceRequestPriority = 'normal' | 'urgent';
+
+export type ServiceRequestStatus = 'pending' | 'in_progress' | 'done' | 'cancelled';
+
+export interface GuestPassRecord {
+  id: string;
+  roomId: string;
+  roomNumber: string;
+  passCode: string;
+  active: boolean;
+  ownerUid: string;
+  createdAtMs: number;
+  updatedAtMs: number;
+}
+
+export interface ServiceRequestRecord {
+  id: string;
+  passId: string;
+  roomId: string;
+  roomNumber: string;
+  sender: ServiceRequestSender;
+  category: ServiceRequestCategory;
+  title: string;
+  details: string;
+  priority: ServiceRequestPriority;
+  status: ServiceRequestStatus;
+  staffReply: string;
+  handledBy: string;
+  staffRead: boolean;
+  guestReadReply: boolean;
+  ownerUid: string;
+  createdAtMs: number;
+  updatedAtMs: number;
+}

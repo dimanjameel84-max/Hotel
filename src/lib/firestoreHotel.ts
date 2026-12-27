@@ -6,6 +6,7 @@ import {
   getDocs,
   limit,
   query,
+  runTransaction,
   serverTimestamp,
   setDoc,
   updateDoc,
@@ -24,7 +25,12 @@ import type {
   AuditLogCategory,
   AuditLogRecord,
   CheckoutReportResponse,
+  EmployeeAccessRole,
   EmployeePublic,
+  ExpenseCategorySummary,
+  ExpenseRecord,
+  HrEntry,
+  HrEntryKind,
   KnownGuest,
   PaymentMethod,
   PlayStoreConfig,
@@ -35,6 +41,7 @@ import type {
   RoomType,
   UndoSnapshotPayload,
   UserRole,
+  VoucherRecord,
 } from '../types';
 import { generateSafeId, hashPin, verifyPin } from './crypto';
 import {
@@ -44,10 +51,15 @@ import {
   handleFirestoreError,
   isFirebaseConfigured,
   OperationType,
+  probeServerReachability,
   signInWithGoogle,
   signOutGoogle,
   waitForAuthReady,
 } from './firebase';
+import {
+  getPersistedPublicMedia,
+  setPersistedPublicMedia,
+} from './mediaPersistCache';
 import {
   calcNightsBetweenDates,
   collectHotelUniquePhones,
@@ -58,14 +70,75 @@ import {
   normalizePaymentMethod,
   PROGRAM_ICON_URL,
 } from './utils';
+import {
+  cacheHotelAppState,
+  cacheHotelPublicState,
+  isBrowserOffline,
+  loadCachedPublicState,
+  loadProjectedAppState,
+  queueHotelMutation,
+  savePendingOfflineImage,
+  shouldFallbackOffline,
+} from './offlineHotelHelpers';
+import {
+  detectRoomMutationConflict,
+  makeRoomConflictSnapshot,
+  type OfflineMediaRecord,
+  type OfflineOperation,
+  type RoomConflictSnapshot,
+} from './offlineSyncCore';
+import {
+  initOfflineSyncEngine,
+  markServerReachable,
+  markServerUnreachable,
+  registerOfflineSyncHandlers,
+  setOfflineSyncHotel,
+  SyncConflictError,
+} from './offlineSyncEngine';
+import {
+  listOperations,
+  loadArchiveSnapshot,
+  loadOfflineAuthCache,
+  saveArchiveSnapshot,
+  saveOfflineAuthCache,
+} from './offlineDb';
 
 const DEFAULT_PLAY_CONFIG: PlayStoreConfig = {
   packageName: 'com.rtm.hotel',
   sha256Fingerprints: [],
-  appName: 'rTm لإدارة الفنادق',
-  shortName: 'rTm',
+  appName: 'RTM لإدارة الفنادق',
+  shortName: 'RTM',
   versionName: '1.0.0',
 };
+
+function normalizePlayConfigBrand(cfg?: PlayStoreConfig | null): PlayStoreConfig {
+  const base = cfg || DEFAULT_PLAY_CONFIG;
+  const rawAppName = String(base.appName || '').trim();
+  const rawShortName = String(base.shortName || '').trim();
+  return {
+    ...DEFAULT_PLAY_CONFIG,
+    ...base,
+    appName: rawAppName ? rawAppName.replace(/rTm/g, 'RTM') : DEFAULT_PLAY_CONFIG.appName,
+    shortName: rawShortName ? rawShortName.replace(/rTm/g, 'RTM') : DEFAULT_PLAY_CONFIG.shortName,
+  };
+}
+
+function resolveRefWithMap(val: string, mediaRefMap?: Record<string, string>): string {
+  const s = String(val || '').trim();
+  if (!s) return '';
+  if (s.startsWith('local-media:') && mediaRefMap && mediaRefMap[s]) {
+    return mediaRefMap[s];
+  }
+  return s;
+}
+
+function resolveRefListWithMap(items: unknown, mediaRefMap?: Record<string, string>): string[] {
+  if (!Array.isArray(items)) return [];
+  return items
+    .map((it) => resolveRefWithMap(String(it || ''), mediaRefMap))
+    .map((it) => (it.startsWith('local-media:') ? '' : cleanExternalOrRefUrl(it)))
+    .filter(Boolean);
+}
 
 const PAY_METHODS: PaymentMethod[] = ['نقدي', 'FIB', 'Zaincash', 'Fastpay', 'Qcard'];
 const ROOM_TYPES: RoomType[] = [
@@ -81,7 +154,12 @@ const ROOM_TYPES: RoomType[] = [
 const SESSION_TTL_MS = 6 * 60 * 60 * 1000;
 const TICKET_TTL_MS = 10 * 60 * 1000;
 const INITIAL_TRIAL_DAYS = 15;
-const MANDATORY_DEV_PASSWORD = 'mmrrmt83';
+const SYSTEM_DEVELOPER_EMAIL = 'agreenday83@gmail.com';
+const MAX_MEDIA_CACHE_ENTRIES = 200;
+
+function isSystemDeveloperEmail(email?: string | null): boolean {
+  return String(email || '').trim().toLowerCase() === SYSTEM_DEVELOPER_EMAIL;
+}
 
 function getIsoDateDaysFromNow(days: number): string {
   const d = new Date();
@@ -122,6 +200,9 @@ interface HotelPublicDoc {
   carouselTexts: string[];
   carouselImages: string[];
   employeeNames: string[];
+  expenseCategories?: string[];
+  hideLoginButton?: boolean;
+  hideServicesButton?: boolean;
   ownerUid: string;
   nextRowCounter: number;
   updatedAt?: Timestamp;
@@ -132,6 +213,7 @@ interface HotelPrivateDoc {
   devPasswordHash: string;
   licenseActive: boolean;
   licenseExpiryDate: string;
+  taxPercent?: number;
   playConfig: PlayStoreConfig;
   ownerUid: string;
   updatedAt?: Timestamp;
@@ -141,6 +223,53 @@ interface EmployeeDoc {
   id: string;
   name: string;
   passwordHash: string;
+  salary?: number;
+  accessRole?: EmployeeAccessRole;
+  ownerUid: string;
+}
+
+function normalizeEmployeeAccessRole(raw: unknown): EmployeeAccessRole | undefined {
+  const val = String(raw || '').trim();
+  if (val === 'full' || val === 'reception' || val === 'housekeeping' || val === 'accountant') {
+    return val;
+  }
+  return undefined;
+}
+
+interface ExpenseDoc {
+  id: string;
+  category: string;
+  amount: number;
+  expenseDate: string;
+  note: string;
+  recordedBy?: string;
+  voucherId?: string;
+  ownerUid: string;
+}
+
+interface VoucherDoc {
+  id: string;
+  voucherNumber: string;
+  partyName: string;
+  category: string;
+  amount: number;
+  voucherDate: string;
+  note: string;
+  recordedBy: string;
+  linkedExpenseId: string;
+  ownerUid: string;
+}
+
+interface HrEntryDoc {
+  id: string;
+  employeeName: string;
+  kind: HrEntryKind;
+  amount: number;
+  leaveDays: number;
+  fromDate: string;
+  toDate: string;
+  entryDate: string;
+  note: string;
   ownerUid: string;
 }
 
@@ -167,6 +296,8 @@ interface ArchiveDoc {
   totalAmount: number;
   paidAmount: number;
   remainingAmount: number;
+  latePenalty?: number;
+  fines?: number;
   paymentMethod: string;
   notes: string;
   lastModifiedBy: string;
@@ -197,6 +328,34 @@ const mediaCache = new Map<string, string>();
 let sessionExpiredHandler: (() => void) | null = null;
 let cachedHotelId = '';
 let cachedOwnerUid = '';
+let cachedLicenseActive = true;
+let cachedLicenseExpiryDate = '';
+
+function setMediaCacheEntry(key: string, value: string): void {
+  if (!key || !value) return;
+  if (mediaCache.has(key)) {
+    mediaCache.delete(key);
+  } else if (mediaCache.size >= MAX_MEDIA_CACHE_ENTRIES) {
+    const oldestKey = mediaCache.keys().next().value;
+    if (oldestKey !== undefined) mediaCache.delete(oldestKey);
+  }
+  mediaCache.set(key, value);
+}
+
+function arraysEqual(a: readonly string[] | undefined, b: readonly string[]): boolean {
+  if (!Array.isArray(a) || a.length !== b.length) return false;
+  for (let i = 0; i < a.length; i += 1) {
+    if (a[i] !== b[i]) return false;
+  }
+  return true;
+}
+
+function isCachedLicenseExpired(): boolean {
+  if (!cachedLicenseActive) return true;
+  if (!cachedLicenseExpiryDate) return false;
+  const exp = new Date(`${cachedLicenseExpiryDate}T23:59:59.999`);
+  return !Number.isNaN(exp.getTime()) && Date.now() > exp.getTime();
+}
 
 function isValidTenantId(v: unknown): v is string {
   return typeof v === 'string' && /^[a-zA-Z0-9_-]{1,128}$/.test(v);
@@ -305,8 +464,11 @@ export function setActiveSessionToken(_token: string) {
 export function clearActiveSessionToken() {
   activeSession = null;
   actorTickets.clear();
+  mediaCache.clear();
   cachedHotelId = '';
   cachedOwnerUid = '';
+  cachedLicenseActive = true;
+  cachedLicenseExpiryDate = '';
   cachedArchiveState = null;
 }
 
@@ -347,6 +509,20 @@ function cleanNum(v: unknown): number {
   return Number.isNaN(n) ? 0 : n;
 }
 
+const RASTER_IMAGE_DATA_URL_RE = /^data:image\/(png|jpeg|jpg|webp|gif);base64,[A-Za-z0-9+/=\r\n]+$/;
+
+function clampArchiveInt(v: unknown, min: number, max: number): number {
+  const n = Number(v);
+  if (!Number.isFinite(n)) return min;
+  return Math.max(min, Math.min(max, Math.round(n)));
+}
+
+function clampArchiveMoney(v: unknown, max = 1000000000): number {
+  const n = Number(v);
+  if (!Number.isFinite(n)) return 0;
+  return Math.max(0, Math.min(max, Math.round(n * 100) / 100));
+}
+
 function cleanPayMethod(v: unknown, fallback: PaymentMethod): PaymentMethod {
   return normalizePaymentMethod(String(v ?? ''), fallback);
 }
@@ -384,6 +560,9 @@ function requireHotelSession(): HotelSession {
     activeSession = null;
     if (sessionExpiredHandler) sessionExpiredHandler();
     throw new Error('SESSION_EXPIRED');
+  }
+  if (isCachedLicenseExpired()) {
+    throw new Error('انتهت صلاحية تفعيل النظام. يرجى التواصل مع واتساب النظام (009647701608277) لتجديد الترخيص.');
   }
   activeSession.expiresAt = Date.now() + SESSION_TTL_MS;
   return activeSession;
@@ -427,12 +606,18 @@ async function persistMediaIfDataUrl(
   const raw = String(value || '').trim();
   if (!raw) return '';
   if (raw.startsWith('media:')) return raw.slice(0, 200);
-  if (raw.startsWith('/') || raw.startsWith('https://') || raw.startsWith('http://')) {
+  if ((raw.startsWith('/') && !raw.startsWith('//')) || raw.startsWith('https://') || raw.startsWith('http://')) {
     return raw.slice(0, 800);
   }
   if (!raw.startsWith('data:image/')) return '';
+  if (raw.length < 22 || !RASTER_IMAGE_DATA_URL_RE.test(raw)) {
+    throw new Error('صيغة الصورة غير مدعومة. يرجى اختيار PNG أو JPG أو WebP أو GIF.');
+  }
   if (raw.length > 395000) {
     throw new Error('حجم الصورة كبير جداً. يرجى اختيار صورة أصغر.');
+  }
+  if (isBrowserOffline()) {
+    return savePendingOfflineImage(hotelId, scope, raw);
   }
 
   const mediaId = generateSafeId('med');
@@ -445,7 +630,10 @@ async function persistMediaIfDataUrl(
       ownerUid,
       createdAt: serverTimestamp(),
     });
-    mediaCache.set(`${hotelId}::${mediaId}`, raw);
+    setMediaCacheEntry(`${hotelId}::${mediaId}`, raw);
+    if (scope === 'public') {
+      void setPersistedPublicMedia(`${hotelId}::${mediaId}`, raw);
+    }
     return `media:${mediaId}`;
   } catch (err) {
     handleFirestoreError(err, OperationType.CREATE, path);
@@ -462,15 +650,59 @@ async function resolveMediaRef(refOrUrl: string, hotelId: string): Promise<strin
   const cached = mediaCache.get(cacheKey);
   if (cached) return cached;
 
+  const persisted = await getPersistedPublicMedia(cacheKey);
+  if (persisted) {
+    setMediaCacheEntry(cacheKey, persisted);
+    return persisted;
+  }
+
   try {
     const snap = await getDoc(hotelSubDocRef(hotelId, 'hotel_media', mediaId));
     if (!snap.exists()) return '';
-    const dataUrl = String(snap.data().dataUrl || '');
-    if (dataUrl) mediaCache.set(cacheKey, dataUrl);
+    const snapData = snap.data();
+    const dataUrl = String(snapData.dataUrl || '');
+    if (dataUrl) {
+      setMediaCacheEntry(cacheKey, dataUrl);
+      if (snapData.scope === 'public') {
+        void setPersistedPublicMedia(cacheKey, dataUrl);
+      }
+    }
     return dataUrl;
   } catch {
     return '';
   }
+}
+
+async function persistMediaRefList(
+  items: string[],
+  hotelId: string,
+  ownerUid: string,
+  maxItems: number
+): Promise<string[]> {
+  const result: string[] = [];
+  const cachePrefix = `${hotelId}::`;
+  for (const item of items.slice(0, maxItems)) {
+    const val = String(item || '').trim();
+    if (!val) continue;
+    if (val.startsWith('data:image/')) {
+      let matchedId = '';
+      for (const [mKey, mData] of mediaCache.entries()) {
+        if (mKey.startsWith(cachePrefix) && mData === val) {
+          matchedId = mKey.slice(cachePrefix.length);
+          break;
+        }
+      }
+      result.push(
+        matchedId
+          ? `media:${matchedId}`
+          : await persistMediaIfDataUrl(val, 'public', hotelId, ownerUid)
+      );
+    } else {
+      const clean = cleanExternalOrRefUrl(val);
+      if (clean) result.push(clean);
+    }
+  }
+  return result.slice(0, maxItems);
 }
 
 async function resolveMediaList(items: string[], hotelId: string): Promise<string[]> {
@@ -486,19 +718,20 @@ async function ensureUserProfile(uid: string, email: string, displayName: string
   try {
     const ref = doc(db, 'users', uid);
     const snap = await getDoc(ref);
+    const exactEmail = String(email || '').trim().slice(0, 160);
     if (!snap.exists()) {
       await setDoc(ref, {
         uid,
-        email: cleanText(email, 160),
-        displayName: cleanText(displayName || email, 120),
+        email: exactEmail,
+        displayName: cleanText(displayName || exactEmail, 120),
         hotelId: '',
         createdAt: serverTimestamp(),
         updatedAt: serverTimestamp(),
       });
     } else {
       await updateDoc(ref, {
-        email: cleanText(email, 160),
-        displayName: cleanText(displayName || email, 120),
+        email: exactEmail,
+        displayName: cleanText(displayName || exactEmail, 120),
         updatedAt: serverTimestamp(),
       });
     }
@@ -606,6 +839,19 @@ export async function ensureGoogleSignedIn(): Promise<{
   };
 }
 
+async function ensureVerifiedDeveloper(): Promise<{
+  uid: string;
+  email: string;
+  displayName: string;
+}> {
+  const devUser = await ensureGoogleSignedIn();
+  const current = auth.currentUser;
+  if (!current?.emailVerified || !isSystemDeveloperEmail(devUser.email)) {
+    throw new Error('حساب Google الحالي غير مخوّل لإدارة التراخيص.');
+  }
+  return devUser;
+}
+
 export async function switchGoogleAccount(): Promise<{
   uid: string;
   email: string;
@@ -625,6 +871,19 @@ export async function switchGoogleAccount(): Promise<{
     email: user.email || '',
     displayName: user.displayName || user.email || '',
     authorized,
+  };
+}
+
+export async function switchDeveloperGoogleAccount(): Promise<{
+  uid: string;
+  email: string;
+  isDeveloper: boolean;
+}> {
+  const user = await signInWithGoogle();
+  return {
+    uid: user.uid,
+    email: user.email || '',
+    isDeveloper: Boolean(user.emailVerified && isSystemDeveloperEmail(user.email)),
   };
 }
 
@@ -780,10 +1039,41 @@ async function readArchiveDocs(providedHotelId?: string, forceRefresh = false): 
     const snap = await getDocs(q);
     const docs = snap.docs.map((d) => d.data() as ArchiveDoc);
     cachedArchiveState = { hotelId, ownerUid: resolvedOwner, fetchedAt: Date.now(), docs };
+    void saveArchiveSnapshot(hotelId, docs);
     return docs;
   } catch (err) {
+    if (shouldFallbackOffline(err)) {
+      const localArc = await loadArchiveSnapshot<ArchiveDoc>(hotelId);
+      if (localArc) return localArc;
+    }
     handleFirestoreError(err, OperationType.LIST, path);
   }
+}
+
+function buildAuditLogPayload(params: {
+  id: string;
+  action: string;
+  category: AuditLogCategory;
+  actorName: string;
+  actorRole: UserRole;
+  actorUid: string;
+  target: string;
+  details: string;
+  ownerUid: string;
+}) {
+  return {
+    id: params.id,
+    action: cleanText(params.action, 60) || 'عملية',
+    category: params.category,
+    actorName: cleanText(params.actorName, 80) || 'System',
+    actorRole: params.actorRole,
+    actorUid: params.actorUid,
+    target: cleanText(params.target, 120),
+    details: cleanText(params.details, 600),
+    timestampDisplay: formatTimestamp(),
+    ownerUid: params.ownerUid,
+    createdAt: serverTimestamp(),
+  };
 }
 
 async function recordAuditLog(params: {
@@ -802,19 +1092,20 @@ async function recordAuditLog(params: {
     const hotelId = await requireActiveHotelId(params.hotelId);
     const ownerUid = params.ownerUid || (await resolveHotelOwnerUid(hotelId));
     const logId = generateSafeId('log');
-    await setDoc(hotelSubDocRef(hotelId, 'audit_logs', logId), {
-      id: logId,
-      action: cleanText(params.action, 60) || 'عملية',
-      category: params.category,
-      actorName: cleanText(params.actorName, 80) || 'System',
-      actorRole: params.actorRole,
-      actorUid: uid,
-      target: cleanText(params.target, 120),
-      details: cleanText(params.details, 600),
-      timestampDisplay: formatTimestamp(),
-      ownerUid,
-      createdAt: serverTimestamp(),
-    });
+    await setDoc(
+      hotelSubDocRef(hotelId, 'audit_logs', logId),
+      buildAuditLogPayload({
+        id: logId,
+        action: params.action,
+        category: params.category,
+        actorName: params.actorName,
+        actorRole: params.actorRole,
+        actorUid: uid,
+        target: params.target,
+        details: params.details,
+        ownerUid,
+      })
+    );
   } catch (err) {
     console.warn('Audit log write skipped:', err);
   }
@@ -835,6 +1126,92 @@ async function readAuditLogsDocs(providedHotelId?: string): Promise<AuditLogDoc[
   } catch (err) {
     handleFirestoreError(err, OperationType.LIST, path);
   }
+}
+
+async function readExpensesDocs(providedHotelId?: string): Promise<ExpenseDoc[]> {
+  const hotelId = await requireActiveHotelId(providedHotelId);
+  const resolvedOwner = await resolveHotelOwnerUid(hotelId);
+  const path = `hotels/${hotelId}/expenses`;
+  try {
+    const q = query(
+      hotelColRef(hotelId, 'expenses'),
+      where('ownerUid', '==', resolvedOwner),
+      limit(500)
+    );
+    const snap = await getDocs(q);
+    const list = snap.docs.map((d) => d.data() as ExpenseDoc);
+    list.sort((a, b) => (b.expenseDate || '').localeCompare(a.expenseDate || ''));
+    return list;
+  } catch (err) {
+    handleFirestoreError(err, OperationType.LIST, path);
+  }
+}
+
+async function readHrEntriesDocs(providedHotelId?: string): Promise<HrEntryDoc[]> {
+  const hotelId = await requireActiveHotelId(providedHotelId);
+  const resolvedOwner = await resolveHotelOwnerUid(hotelId);
+  const path = `hotels/${hotelId}/hr_entries`;
+  try {
+    const q = query(
+      hotelColRef(hotelId, 'hr_entries'),
+      where('ownerUid', '==', resolvedOwner),
+      limit(500)
+    );
+    const snap = await getDocs(q);
+    const list = snap.docs.map((d) => d.data() as HrEntryDoc);
+    list.sort((a, b) => (b.entryDate || '').localeCompare(a.entryDate || ''));
+    return list;
+  } catch (err) {
+    handleFirestoreError(err, OperationType.LIST, path);
+  }
+}
+
+async function readVouchersDocs(providedHotelId?: string): Promise<VoucherDoc[]> {
+  const hotelId = await requireActiveHotelId(providedHotelId);
+  const resolvedOwner = await resolveHotelOwnerUid(hotelId);
+  const path = `hotels/${hotelId}/vouchers`;
+  try {
+    const q = query(
+      hotelColRef(hotelId, 'vouchers'),
+      where('ownerUid', '==', resolvedOwner),
+      limit(500)
+    );
+    const snap = await getDocs(q);
+    const list = snap.docs.map((d) => d.data() as VoucherDoc);
+    list.sort((a, b) => {
+      const dateDiff = (b.voucherDate || '').localeCompare(a.voucherDate || '');
+      if (dateDiff !== 0) return dateDiff;
+      return (b.voucherNumber || '').localeCompare(a.voucherNumber || '');
+    });
+    return list;
+  } catch (err) {
+    handleFirestoreError(err, OperationType.LIST, path);
+  }
+}
+
+function mergeExpenseCategories(existing: unknown, additions: string[]): string[] {
+  const seen = new Set<string>();
+  const out: string[] = [];
+  const push = (val: unknown) => {
+    const c = cleanText(val, 100);
+    if (c && !seen.has(c)) {
+      seen.add(c);
+      out.push(c);
+    }
+  };
+  if (Array.isArray(existing)) {
+    for (const item of existing) push(item);
+  }
+  for (const item of additions) push(item);
+  return out.slice(0, 50);
+}
+
+function generateVoucherNumber(): string {
+  const d = new Date();
+  const pad = (n: number) => String(n).padStart(2, '0');
+  const ymd = `${String(d.getFullYear()).slice(-2)}${pad(d.getMonth() + 1)}${pad(d.getDate())}`;
+  const rand = Math.floor(1000 + Math.random() * 9000);
+  return `V-${ymd}-${rand}`;
 }
 
 function parseTrackingToken(token: string): { actorName: string; details: string; timestampDisplay: string } {
@@ -858,7 +1235,7 @@ function checkLicenseEffective(
       return {
         expired: true,
         active: false,
-        message: 'انتهت صلاحية تفعيل النظام أو تم إيقافه. يرجى مراجعة المطور لتجديد الترخيص.',
+        message: 'انتهت صلاحية تفعيل النظام أو تم إيقافه. يرجى التواصل مع واتساب النظام (009647701608277) لتجديد الترخيص.',
       };
     }
     if (priv.licenseExpiryDate) {
@@ -867,7 +1244,7 @@ function checkLicenseEffective(
         return {
           expired: true,
           active: false,
-          message: 'انتهت صلاحية تفعيل النظام. يرجى مراجعة المطور لتجديد الترخيص.',
+          message: 'انتهت صلاحية تفعيل النظام. يرجى التواصل مع واتساب النظام (009647701608277) لتجديد الترخيص.',
         };
       }
     }
@@ -878,7 +1255,9 @@ function checkLicenseEffective(
     return {
       expired: true,
       active: false,
-      message: pub.expiryMessage || 'انتهت صلاحية تفعيل النظام. يرجى مراجعة المطور لتجديد الترخيص.',
+      message:
+        pub.expiryMessage ||
+        'انتهت صلاحية تفعيل النظام. يرجى التواصل مع واتساب النظام (009647701608277) لتجديد الترخيص.',
     };
   }
   return { expired: false, active: true };
@@ -895,7 +1274,8 @@ async function syncHotelPublicLicenseIfOwner(
   const expectedExpired = lic.expired;
   const expectedActivated = !lic.expired;
   const expectedMsg = lic.expired
-    ? lic.message || 'انتهت صلاحية تفعيل النظام. يرجى مراجعة المطور لتجديد الترخيص.'
+    ? lic.message ||
+      'انتهت صلاحية تفعيل النظام. يرجى التواصل مع واتساب النظام (009647701608277) لتجديد الترخيص.'
     : '';
 
   const needsSync =
@@ -990,29 +1370,51 @@ async function buildResolvedBrand(pub: HotelPublicDoc, hotelId: string) {
     hasCustomLogo,
     hasCustomBarcode: Boolean(resolvedBarcode),
     hasLocationQr: Boolean(pub.hotelLocationQr),
+    hideLoginButton: Boolean(pub.hideLoginButton),
+    hideServicesButton: Boolean(pub.hideServicesButton),
     carouselImages: resolvedCarousel,
   };
 }
 
+let offlineStateRefreshHandler: ((state: AppStateResponse) => void) | null = null;
+
+export function setOfflineSyncStateRefreshHandler(cb: ((state: AppStateResponse) => void) | null): void {
+  offlineStateRefreshHandler = cb;
+}
+
 async function buildFullAppState(sess: HotelSession): Promise<AppStateResponse> {
   const hotelId = sess.hotelId;
-  const [pub, priv] = await Promise.all([
-    readHotelPublicDoc(hotelId),
-    readHotelPrivateDoc(hotelId),
-  ]);
+  void setOfflineSyncHotel(hotelId);
+  let pub: HotelPublicDoc | null = null;
+  let priv: HotelPrivateDoc | null = null;
+  try {
+    [pub, priv] = await Promise.all([
+      readHotelPublicDoc(hotelId),
+      readHotelPrivateDoc(hotelId),
+    ]);
+  } catch (err) {
+    if (shouldFallbackOffline(err)) {
+      await markServerUnreachable();
+      const projected = await loadProjectedAppState(hotelId);
+      if (projected) return projected;
+    }
+    throw err;
+  }
 
   if (!pub || !pub.isSetup) {
+    if (isBrowserOffline()) {
+      const projected = await loadProjectedAppState(hotelId);
+      if (projected) return projected;
+    }
     throw new Error('النظام غير مهيّأ بعد.');
   }
 
   cachedHotelId = hotelId;
   cachedOwnerUid = pub.ownerUid;
-  const [empDocs, roomDocs, archiveDocs] = await Promise.all([
-    readEmployeesDocs(hotelId),
-    readRoomsDocs(hotelId),
-    readArchiveDocs(hotelId),
-  ]);
+  cachedLicenseActive = priv?.licenseActive ?? !pub.isExpired;
+  cachedLicenseExpiryDate = priv?.licenseExpiryDate || '';
 
+  // Check license validity before querying subcollections to avoid wasted reads on expired hotels
   const lic = checkLicenseEffective(pub, priv);
   const syncedPub = await syncHotelPublicLicenseIfOwner(
     hotelId,
@@ -1040,49 +1442,63 @@ async function buildFullAppState(sess: HotelSession): Promise<AppStateResponse> 
     };
   }
 
+  const isAdmin = sess.role === 'ADMIN';
+  const [empDocs, roomDocs, archiveDocs, expenseDocs, hrDocs, voucherDocs] = await Promise.all([
+    readEmployeesDocs(hotelId),
+    readRoomsDocs(hotelId),
+    readArchiveDocs(hotelId),
+    isAdmin ? readExpensesDocs(hotelId) : Promise.resolve([] as ExpenseDoc[]),
+    isAdmin ? readHrEntriesDocs(hotelId) : Promise.resolve([] as HrEntryDoc[]),
+    isAdmin ? readVouchersDocs(hotelId) : Promise.resolve([] as VoucherDoc[]),
+  ]);
+
   const resolvedRooms: RoomData[] = await Promise.all(
     roomDocs.map(async (r) => {
       const imgs = await resolveMediaList(r.images || [], hotelId);
-      return {
-        id: r.id,
-        rowIndex: r.rowIndex,
-        number: r.number,
-        type: r.type,
-        beds: r.beds,
-        status: r.status,
-        fromDate: r.fromDate,
-        toDate: r.toDate,
-        guestName: r.guestName,
-        companyName: r.companyName,
-        phone: r.phone,
-        nights: r.nights,
-        guestsCount: r.guestsCount,
-        price: r.price,
-        discountPercent: r.discountPercent ?? '',
-        discountAmount: r.discountAmount ?? '',
-        totalAmount: r.totalAmount ?? '',
-        groupPersonPrice: r.groupPersonPrice ?? '',
-        paidAmount: r.paidAmount,
-        remainingAmount: r.remainingAmount,
-        notes: r.notes,
-        paymentMethod: r.paymentMethod,
-        lastModifiedBy: r.lastModifiedBy,
-        images: imgs,
-        hasBooking: Boolean(r.hasBooking),
-        bookingStatus: r.bookingStatus,
-        bookingFrom: r.bookingFrom,
-        bookingTo: r.bookingTo,
-        bookingCustomer: r.bookingCustomer,
-        bookingPhone: r.bookingPhone,
-        bookingPrice: r.bookingPrice,
-        bookingBy: r.bookingBy,
-        bookingPayment: r.bookingPayment,
-        bookingDeposit: r.bookingDeposit,
-      };
+      return mapRoomDocToRoomData(r, imgs);
     })
   );
 
-  return {
+  const expenses: ExpenseRecord[] = expenseDocs.map((x) => ({
+    id: x.id,
+    category: x.category,
+    amount: Number(x.amount || 0),
+    expenseDate: x.expenseDate,
+    note: x.note || '',
+    recordedBy: x.recordedBy || '',
+    voucherId: x.voucherId || '',
+  }));
+
+  const hrEntries: HrEntry[] = hrDocs.map((h) => ({
+    id: h.id,
+    employeeName: h.employeeName,
+    kind: h.kind,
+    amount: Number(h.amount || 0),
+    leaveDays: Number(h.leaveDays || 0),
+    fromDate: h.fromDate || '',
+    toDate: h.toDate || '',
+    entryDate: h.entryDate,
+    note: h.note || '',
+  }));
+
+  const vouchers: VoucherRecord[] = voucherDocs.map((v) => ({
+    id: v.id,
+    voucherNumber: v.voucherNumber,
+    partyName: v.partyName,
+    category: v.category,
+    amount: Number(v.amount || 0),
+    voucherDate: v.voucherDate,
+    note: v.note || '',
+    recordedBy: v.recordedBy || '',
+    linkedExpenseId: v.linkedExpenseId || '',
+  }));
+
+  const expenseCategories = mergeExpenseCategories(
+    syncedPub.expenseCategories,
+    isAdmin ? expenses.map((e) => e.category) : []
+  );
+
+  const stateResult: AppStateResponse = {
     isSetup: true,
     hotelId,
     isActivated: lic.active,
@@ -1090,12 +1506,50 @@ async function buildFullAppState(sess: HotelSession): Promise<AppStateResponse> 
     licenseExpiryDate: priv?.licenseExpiryDate || '',
     ...brand,
     carouselTexts: syncedPub.carouselTexts || [],
-    employees: empDocs.map((e) => ({ name: e.name })),
+    employees: empDocs.map((e) => ({
+      id: e.id,
+      name: e.name,
+      salary: Number(e.salary || 0),
+      accessRole: normalizeEmployeeAccessRole(e.accessRole) || 'full',
+    })),
     rooms: resolvedRooms,
     knownGuests: collectKnownGuests(roomDocs, archiveDocs),
+    expenseCategories,
     appWebUrl: buildHotelWebUrl(hotelId),
-    ...(sess.role === 'ADMIN' ? { playConfig: priv.playConfig } : {}),
+    ...(isAdmin
+      ? {
+          playConfig: normalizePlayConfigBrand(priv.playConfig),
+          taxPercent: Math.max(0, Math.min(100, Number(priv.taxPercent || 0))),
+          expenses,
+          hrEntries,
+          vouchers,
+        }
+      : {}),
   };
+
+  if (!isBrowserOffline()) {
+    void cacheHotelAppState(hotelId, stateResult);
+    void saveOfflineAuthCache(hotelId, {
+      adminPasswordHash: priv.adminPasswordHash || '',
+      employees: empDocs.map((e) => ({
+        id: e.id,
+        name: e.name,
+        passwordHash: e.passwordHash,
+        salary: Number(e.salary || 0),
+        accessRole: normalizeEmployeeAccessRole(e.accessRole) || 'full',
+      })),
+      updatedAt: Date.now(),
+    });
+    void markServerReachable();
+  }
+  const [projectedWithPending, pendingOps] = await Promise.all([
+    loadProjectedAppState(hotelId),
+    listOperations(hotelId),
+  ]);
+  return projectedWithPending &&
+    pendingOps.some((o) => o.status === 'pending' || o.status === 'syncing')
+    ? projectedWithPending
+    : stateResult;
 }
 
 function toPublicRoomPayload(room: RoomDoc) {
@@ -1105,6 +1559,7 @@ function toPublicRoomPayload(room: RoomDoc) {
     number: room.number,
     type: room.type,
     beds: room.beds,
+    floor: String(room.floor || '').trim().slice(0, 20),
     status: room.status,
     isAvailable: String(room.status || '').trim() === 'متاحة',
     hasBooking: Boolean(room.hasBooking),
@@ -1145,6 +1600,7 @@ function buildWritableRoomFields(room: RoomDoc) {
     number: room.number,
     type: room.type,
     beds: room.beds,
+    floor: String(room.floor || '').trim().slice(0, 20),
     status: room.status,
     fromDate: room.fromDate || '',
     toDate: room.toDate || '',
@@ -1179,6 +1635,61 @@ function buildWritableRoomFields(room: RoomDoc) {
   };
 }
 
+function mapRoomDocToRoomData(r: RoomDoc, images: string[]): RoomData {
+  return {
+    id: r.id,
+    rowIndex: r.rowIndex,
+    number: r.number,
+    type: r.type,
+    beds: r.beds,
+    floor: String(r.floor || '').trim().slice(0, 20),
+    status: r.status,
+    fromDate: r.fromDate,
+    toDate: r.toDate,
+    guestName: r.guestName,
+    companyName: r.companyName,
+    phone: r.phone,
+    nights: r.nights,
+    guestsCount: r.guestsCount,
+    price: r.price,
+    discountPercent: r.discountPercent ?? '',
+    discountAmount: r.discountAmount ?? '',
+    totalAmount: r.totalAmount ?? '',
+    groupPersonPrice: r.groupPersonPrice ?? '',
+    paidAmount: r.paidAmount,
+    remainingAmount: r.remainingAmount,
+    notes: r.notes,
+    paymentMethod: r.paymentMethod,
+    lastModifiedBy: r.lastModifiedBy,
+    images,
+    hasBooking: Boolean(r.hasBooking),
+    bookingStatus: r.bookingStatus,
+    bookingFrom: r.bookingFrom,
+    bookingTo: r.bookingTo,
+    bookingCustomer: r.bookingCustomer,
+    bookingPhone: r.bookingPhone,
+    bookingPrice: r.bookingPrice,
+    bookingBy: r.bookingBy,
+    bookingPayment: r.bookingPayment,
+    bookingDeposit: r.bookingDeposit,
+  };
+}
+
+function buildStaffRoomUpdateFields(room: RoomDoc) {
+  const {
+    id: _id,
+    rowIndex: _ri,
+    number: _num,
+    type: _tp,
+    beds: _bd,
+    floor: _fl,
+    images: _im,
+    ownerUid: _ow,
+    ...staffFields
+  } = buildWritableRoomFields(room);
+  return staffFields;
+}
+
 async function persistPlayConfigDoc(
   config: PlayStoreConfig,
   _actor: { actorName: string; actorRole: UserRole },
@@ -1206,8 +1717,8 @@ async function persistPlayConfigDoc(
   const nextPlayConfig: PlayStoreConfig = {
     packageName: pkg,
     sha256Fingerprints: rawFingerprints.slice(0, 10).map((f) => f.toUpperCase()),
-    appName: cleanText(config.appName, 60) || pub?.hotelName || 'rTm لإدارة الفنادق',
-    shortName: cleanText(config.shortName, 12) || 'rTm',
+    appName: cleanText(config.appName, 60).replace(/rTm/g, 'RTM') || pub?.hotelName || 'RTM لإدارة الفنادق',
+    shortName: cleanText(config.shortName, 12).replace(/rTm/g, 'RTM') || 'RTM',
     versionName: cleanText(config.versionName, 20) || '1.0.0',
   };
 
@@ -1260,8 +1771,23 @@ export const firestoreApi = {
       };
     }
 
-    let pub = await readHotelPublicDoc(hotelId);
+    let pub: HotelPublicDoc | null = null;
+    try {
+      pub = await readHotelPublicDoc(hotelId);
+    } catch (err) {
+      if (shouldFallbackOffline(err)) {
+        void markServerUnreachable();
+        const cachedPub = await loadCachedPublicState(hotelId);
+        if (cachedPub) return cachedPub;
+      }
+      throw err;
+    }
+
     if (!pub || !pub.isSetup) {
+      if (isBrowserOffline()) {
+        const cachedPub = await loadCachedPublicState(hotelId);
+        if (cachedPub) return cachedPub;
+      }
       return {
         needsAuth: !user,
         isSetup: false,
@@ -1291,7 +1817,7 @@ export const firestoreApi = {
     }
 
     const lic = checkLicenseEffective(pub, priv);
-    if (priv && user && user.emailVerified) {
+    if (priv && user && user.emailVerified && !isBrowserOffline()) {
       pub = await syncHotelPublicLicenseIfOwner(hotelId, user.uid, pub, lic);
     }
 
@@ -1333,16 +1859,22 @@ export const firestoreApi = {
           number: r.number,
           type: r.type,
           beds: r.beds,
+          floor: String(r.floor || '').trim().slice(0, 20),
           status: 'متاحة' as const,
           hasBooking: Boolean(r.hasBooking),
           images: await resolveMediaList(r.images || [], hotelId),
         }))
       );
     } catch (err) {
+      if (shouldFallbackOffline(err)) {
+        void markServerUnreachable();
+        const cachedPub = await loadCachedPublicState(hotelId);
+        if (cachedPub) return cachedPub;
+      }
       handleFirestoreError(err, OperationType.LIST, roomsPath);
     }
 
-    return {
+    const publicStateResult: PublicStateResponse = {
       isSetup: true,
       needsAuth: false,
       hotelId,
@@ -1353,6 +1885,15 @@ export const firestoreApi = {
       rooms: publicRooms,
       appWebUrl: buildHotelWebUrl(hotelId),
     };
+    void setOfflineSyncHotel(hotelId);
+    if (!isBrowserOffline()) {
+      void cacheHotelPublicState(hotelId, publicStateResult);
+      void markServerReachable();
+    } else {
+      const cachedPub = await loadCachedPublicState(hotelId);
+      if (cachedPub) return cachedPub;
+    }
+    return publicStateResult;
   },
 
   async setupHotel(payload: {
@@ -1393,10 +1934,8 @@ export const firestoreApi = {
       throw new Error('يوجد فندق مهيّأ مسبقاً لهذا الحساب. لا يمكن إعادة التهيئة من الواجهة.');
     }
 
-    const [adminHash, devPasswordHash] = await Promise.all([
-      hashPin(adminPass),
-      hashPin(MANDATORY_DEV_PASSWORD),
-    ]);
+    const adminHash = await hashPin(adminPass);
+    const devPasswordHash = '';
     const trialExpiryDate = getIsoDateDaysFromNow(INITIAL_TRIAL_DAYS);
     const pkgCandidate = cleanText(payload.packageName, 120) || 'com.rtm.hotel';
     const pkg = /^[a-zA-Z][a-zA-Z0-9_]*(\.[a-zA-Z0-9_]+)+$/.test(pkgCandidate)
@@ -1422,6 +1961,7 @@ export const firestoreApi = {
       carouselTexts: [] as string[],
       carouselImages: [] as string[],
       employeeNames: [] as string[],
+      expenseCategories: [] as string[],
       ownerUid: user.uid,
       nextRowCounter: 2,
       updatedAt: serverTimestamp(),
@@ -1436,7 +1976,7 @@ export const firestoreApi = {
         ...DEFAULT_PLAY_CONFIG,
         packageName: pkg,
         appName: hotelName.slice(0, 60),
-        shortName: 'rTm',
+        shortName: 'RTM',
       },
       ownerUid: user.uid,
       updatedAt: serverTimestamp(),
@@ -1497,11 +2037,18 @@ export const firestoreApi = {
     role?: UserRole;
     name?: string;
   }> {
+    if (isBrowserOffline()) {
+      throw new Error('تسجيل الدخول يتطلب وجود اتصال بالإنترنت.');
+    }
     const authReady = await waitForAuthReady();
     if (!authReady) {
       throw new Error('يرجى تسجيل الدخول بحساب Google المعتمد للمنشأة أولاً.');
     }
     const hotelId = await requireActiveHotelId();
+    const reachable = await probeServerReachability(hotelId, 5000);
+    if (!reachable) {
+      throw new Error('تسجيل الدخول يتطلب وجود اتصال بالإنترنت.');
+    }
     const authorized = await isCurrentUserAuthorizedStaff(hotelId);
     if (!authorized) {
       throw new Error('حساب Google الحالي غير مصرح له بإدارة هذا الفندق.');
@@ -1576,19 +2123,47 @@ export const firestoreApi = {
   ): Promise<{ success: boolean; actorName: string; ticket: string }> {
     const sess = requireHotelSession();
     const trimmed = String(name || '').trim();
-    if (trimmed === 'ADMIN' || trimmed === '__ADMIN__') {
-      const priv = await readHotelPrivateDoc(sess.hotelId);
-      const ok = await verifyPin(priv.adminPasswordHash, pass);
+    const verifyFromCache = async () => {
+      const cache = await loadOfflineAuthCache(sess.hotelId);
+      if (!cache) {
+        throw new Error('لا توجد بيانات تحقق محفوظة محلياً. يرجى المحاولة عند توفر الاتصال.');
+      }
+      if (trimmed === 'ADMIN' || trimmed === '__ADMIN__') {
+        const ok = await verifyPin(cache.adminPasswordHash, pass);
+        if (!ok) throw new Error('تحقق من الحساب والرمز السري.');
+        return { success: true, actorName: 'Admin', ticket: createActorTicket('Admin') };
+      }
+      const emp = cache.employees.find((e) => e.name === trimmed);
+      if (!emp) throw new Error('تحقق من الحساب والرمز السري.');
+      const ok = await verifyPin(emp.passwordHash, pass);
       if (!ok) throw new Error('تحقق من الحساب والرمز السري.');
-      return { success: true, actorName: 'Admin', ticket: createActorTicket('Admin') };
+      return { success: true, actorName: emp.name, ticket: createActorTicket(emp.name) };
+    };
+
+    if (isBrowserOffline()) {
+      return verifyFromCache();
     }
 
-    const emps = await readEmployeesDocs(sess.hotelId);
-    const emp = emps.find((e) => e.name === trimmed);
-    if (!emp) throw new Error('تحقق من الحساب والرمز السري.');
-    const ok = await verifyPin(emp.passwordHash, pass);
-    if (!ok) throw new Error('تحقق من الحساب والرمز السري.');
-    return { success: true, actorName: emp.name, ticket: createActorTicket(emp.name) };
+    try {
+      if (trimmed === 'ADMIN' || trimmed === '__ADMIN__') {
+        const priv = await readHotelPrivateDoc(sess.hotelId);
+        const ok = await verifyPin(priv.adminPasswordHash, pass);
+        if (!ok) throw new Error('تحقق من الحساب والرمز السري.');
+        return { success: true, actorName: 'Admin', ticket: createActorTicket('Admin') };
+      }
+
+      const emps = await readEmployeesDocs(sess.hotelId);
+      const emp = emps.find((e) => e.name === trimmed);
+      if (!emp) throw new Error('تحقق من الحساب والرمز السري.');
+      const ok = await verifyPin(emp.passwordHash, pass);
+      if (!ok) throw new Error('تحقق من الحساب والرمز السري.');
+      return { success: true, actorName: emp.name, ticket: createActorTicket(emp.name) };
+    } catch (err) {
+      if (shouldFallbackOffline(err)) {
+        return verifyFromCache();
+      }
+      throw err;
+    }
   },
 
   async getState(): Promise<AppStateResponse> {
@@ -1601,12 +2176,68 @@ export const firestoreApi = {
     newPass: string
   ): Promise<{ success: boolean; token?: string; message?: string }> {
     const sess = requireAdminSession();
+    const hotelId = sess.hotelId;
     const trimmedNew = String(newPass || '').trim();
     if (!trimmedNew || trimmedNew.length < 3) {
       throw new Error('يرجى إدخال رقم سري جديد لا يقل عن 3 رموز.');
     }
 
-    const priv = await readHotelPrivateDoc(sess.hotelId);
+    const queueAdminPassUpdate = async (newHash: string) => {
+      const cache = await loadOfflineAuthCache(hotelId);
+      if (cache) {
+        await saveOfflineAuthCache(hotelId, {
+          ...cache,
+          adminPasswordHash: newHash,
+          updatedAt: Date.now(),
+        });
+      }
+      await queueHotelMutation({
+        hotelId,
+        type: 'updateAdminCredentials',
+        label: 'تحديث رمز المدير',
+        target: 'Admin',
+        actorName: sess.name,
+        actorRole: sess.role,
+        payload: { newPasswordHash: newHash },
+      });
+      const token = generateSafeId('sess');
+      activeSession = {
+        token,
+        hotelId,
+        role: 'ADMIN',
+        name: 'Admin',
+        expiresAt: Date.now() + SESSION_TTL_MS,
+      };
+      return {
+        success: true,
+        token,
+        message: 'تم تحديث الرقم السري للأدمن بنجاح.',
+      };
+    };
+
+    if (isBrowserOffline()) {
+      const cache = await loadOfflineAuthCache(hotelId);
+      if (!cache) throw new Error('تعذر التحقق من الرقم السري الحالي دون اتصال.');
+      const ok = await verifyPin(cache.adminPasswordHash, currentPass);
+      if (!ok) throw new Error('الرقم السري الحالي للأدمن غير صحيح.');
+      const newHash = await hashPin(trimmedNew);
+      return queueAdminPassUpdate(newHash);
+    }
+
+    let priv: HotelPrivateDoc;
+    try {
+      priv = await readHotelPrivateDoc(hotelId);
+    } catch (err) {
+      if (shouldFallbackOffline(err)) {
+        const cache = await loadOfflineAuthCache(hotelId);
+        if (!cache) throw new Error('تعذر التحقق من الرقم السري الحالي دون اتصال.');
+        const ok = await verifyPin(cache.adminPasswordHash, currentPass);
+        if (!ok) throw new Error('الرقم السري الحالي للأدمن غير صحيح.');
+        return queueAdminPassUpdate(await hashPin(trimmedNew));
+      }
+      throw err;
+    }
+
     const ok = await verifyPin(priv.adminPasswordHash, currentPass);
     if (!ok) {
       throw new Error('الرقم السري الحالي للأدمن غير صحيح.');
@@ -1614,18 +2245,29 @@ export const firestoreApi = {
 
     const newHash = await hashPin(trimmedNew);
     try {
-      await updateDoc(hotelPrivateRef(sess.hotelId), {
+      await updateDoc(hotelPrivateRef(hotelId), {
         adminPasswordHash: newHash,
         updatedAt: serverTimestamp(),
       });
+      const cache = await loadOfflineAuthCache(hotelId);
+      if (cache) {
+        void saveOfflineAuthCache(hotelId, {
+          ...cache,
+          adminPasswordHash: newHash,
+          updatedAt: Date.now(),
+        });
+      }
     } catch (err) {
-      handleFirestoreError(err, OperationType.UPDATE, `hotels/${sess.hotelId}/config/private`);
+      if (shouldFallbackOffline(err)) {
+        return queueAdminPassUpdate(newHash);
+      }
+      handleFirestoreError(err, OperationType.UPDATE, `hotels/${hotelId}/config/private`);
     }
 
     const token = generateSafeId('sess');
     activeSession = {
       token,
-      hotelId: sess.hotelId,
+      hotelId,
       role: 'ADMIN',
       name: 'Admin',
       expiresAt: Date.now() + SESSION_TTL_MS,
@@ -1655,6 +2297,8 @@ export const firestoreApi = {
     hotelLocationQr?: string;
     carouselTexts?: string[];
     carouselImages?: string[];
+    hideLoginButton?: boolean;
+    hideServicesButton?: boolean;
   }): Promise<AppStateResponse> {
     const sess = requireAdminSession();
     const hotelId = sess.hotelId;
@@ -1665,7 +2309,111 @@ export const firestoreApi = {
       throw new Error('أدخل رابط خرائط جوجل (http/https) أو إحداثيات صحيحة.');
     }
 
-    const pub = await readHotelPublicDoc(hotelId);
+    const queueSettingsUpdate = async () => {
+      const qPayload: Record<string, unknown> = {};
+      const hotelNameClean = cleanText(payload.hotelName, 100);
+      if (hotelNameClean) qPayload.hotelName = hotelNameClean;
+      if ('hotelPhone' in payload) qPayload.hotelPhone = cleanPhone(payload.hotelPhone);
+      if ('hotelAddress' in payload) qPayload.hotelAddress = cleanText(payload.hotelAddress, 250);
+      if ('hotelPhone1' in payload) qPayload.hotelPhone1 = cleanPhone(payload.hotelPhone1);
+      if ('hotelPhone2' in payload) qPayload.hotelPhone2 = cleanPhone(payload.hotelPhone2);
+      if ('hotelPhone3' in payload) qPayload.hotelPhone3 = cleanPhone(payload.hotelPhone3);
+      if ('hotelEmail' in payload) qPayload.hotelEmail = cleanEmail(payload.hotelEmail);
+      if ('hideLoginButton' in payload && typeof payload.hideLoginButton === 'boolean') {
+        qPayload.hideLoginButton = payload.hideLoginButton;
+      }
+      if ('hideServicesButton' in payload && typeof payload.hideServicesButton === 'boolean') {
+        qPayload.hideServicesButton = payload.hideServicesButton;
+      }
+      if (payload.clearLocation === true) {
+        qPayload.clearLocation = true;
+      } else {
+        if ('hotelMapUrl' in payload) qPayload.hotelMapUrl = normalizeMapUrl(payload.hotelMapUrl || '').slice(0, 800);
+        if ('hotelLocationQr' in payload) {
+          const qr = String(payload.hotelLocationQr || '').trim();
+          qPayload.hotelLocationQr = qr.length <= 30000 ? qr : '';
+        }
+      }
+      if (payload.removeLogo === true) {
+        qPayload.removeLogo = true;
+        qPayload.previewLogo = PROGRAM_ICON_URL;
+      } else if ('hotelLogo' in payload && payload.hotelLogo !== undefined) {
+        const logoVal = String(payload.hotelLogo || '').trim();
+        if (logoVal.startsWith('data:image/')) {
+          qPayload.hotelLogo = await savePendingOfflineImage(hotelId, 'public', logoVal);
+          qPayload.previewLogo = logoVal;
+        } else {
+          const cleanLogo = cleanExternalOrRefUrl(logoVal);
+          if (cleanLogo) {
+            qPayload.hotelLogo = cleanLogo;
+            qPayload.previewLogo = logoVal;
+          }
+        }
+      }
+      if (payload.removeBarcode === true) {
+        qPayload.removeBarcode = true;
+        qPayload.previewBarcode = '';
+      } else if ('hotelBarcode' in payload && payload.hotelBarcode !== undefined) {
+        const bcVal = String(payload.hotelBarcode || '').trim();
+        if (!bcVal) {
+          qPayload.hotelBarcode = '';
+          qPayload.previewBarcode = '';
+        } else if (bcVal.startsWith('data:image/')) {
+          qPayload.hotelBarcode = await savePendingOfflineImage(hotelId, 'public', bcVal);
+          qPayload.previewBarcode = bcVal;
+        } else {
+          qPayload.hotelBarcode = cleanExternalOrRefUrl(bcVal);
+          qPayload.previewBarcode = bcVal;
+        }
+      }
+      if (Array.isArray(payload.carouselTexts)) {
+        qPayload.carouselTexts = payload.carouselTexts
+          .map((t) => cleanText(t, 200))
+          .filter(Boolean)
+          .slice(0, 10);
+      }
+      if (Array.isArray(payload.carouselImages)) {
+        const refs: string[] = [];
+        const previews: string[] = [];
+        for (const item of payload.carouselImages.slice(0, 10)) {
+          const val = String(item || '').trim();
+          if (!val) continue;
+          if (val.startsWith('data:image/')) {
+            refs.push(await savePendingOfflineImage(hotelId, 'public', val));
+            previews.push(val);
+          } else {
+            const clean = cleanExternalOrRefUrl(val);
+            if (clean) {
+              refs.push(clean);
+              previews.push(val);
+            }
+          }
+        }
+        qPayload.carouselImages = refs;
+        qPayload.previewCarouselImages = previews;
+      }
+      return queueHotelMutation({
+        hotelId,
+        type: 'updateHotelSettings',
+        label: 'تحديث إعدادات الفندق',
+        target: hotelNameClean || 'إعدادات الفندق',
+        actorName: sess.name,
+        actorRole: sess.role,
+        payload: qPayload,
+      });
+    };
+
+    if (isBrowserOffline()) {
+      return queueSettingsUpdate();
+    }
+
+    let pub: HotelPublicDoc | null = null;
+    try {
+      pub = await readHotelPublicDoc(hotelId);
+    } catch (err) {
+      if (shouldFallbackOffline(err)) return queueSettingsUpdate();
+      throw err;
+    }
     if (!pub) throw new Error('إعدادات الفندق غير موجودة.');
 
     const updates: Record<string, unknown> = {
@@ -1680,6 +2428,12 @@ export const firestoreApi = {
     if ('hotelPhone2' in payload) updates.hotelPhone2 = cleanPhone(payload.hotelPhone2);
     if ('hotelPhone3' in payload) updates.hotelPhone3 = cleanPhone(payload.hotelPhone3);
     if ('hotelEmail' in payload) updates.hotelEmail = cleanEmail(payload.hotelEmail);
+    if ('hideLoginButton' in payload && typeof payload.hideLoginButton === 'boolean') {
+      updates.hideLoginButton = payload.hideLoginButton;
+    }
+    if ('hideServicesButton' in payload && typeof payload.hideServicesButton === 'boolean') {
+      updates.hideServicesButton = payload.hideServicesButton;
+    }
 
     if (payload.clearLocation === true) {
       updates.hotelMapUrl = '';
@@ -1727,30 +2481,12 @@ export const firestoreApi = {
     }
 
     if (Array.isArray(payload.carouselImages)) {
-      const nextImages: string[] = [];
-      const cachePrefix = `${hotelId}::`;
-      for (const item of payload.carouselImages.slice(0, 10)) {
-        const val = String(item || '').trim();
-        if (!val) continue;
-        if (val.startsWith('data:image/')) {
-          let matchedMediaId = '';
-          for (const [mKey, mData] of mediaCache.entries()) {
-            if (mKey.startsWith(cachePrefix) && mData === val) {
-              matchedMediaId = mKey.slice(cachePrefix.length);
-              break;
-            }
-          }
-          if (matchedMediaId) {
-            nextImages.push(`media:${matchedMediaId}`);
-          } else {
-            nextImages.push(await persistMediaIfDataUrl(val, 'public', hotelId, pub.ownerUid));
-          }
-        } else {
-          const clean = cleanExternalOrRefUrl(val);
-          if (clean) nextImages.push(clean);
-        }
-      }
-      updates.carouselImages = nextImages.slice(0, 10);
+      updates.carouselImages = await persistMediaRefList(
+        payload.carouselImages,
+        hotelId,
+        pub.ownerUid,
+        10
+      );
     }
 
     try {
@@ -1764,6 +2500,7 @@ export const firestoreApi = {
       }
       await batch.commit();
     } catch (err) {
+      if (shouldFallbackOffline(err)) return queueSettingsUpdate();
       handleFirestoreError(err, OperationType.UPDATE, `hotels/${hotelId}/config/public`);
     }
 
@@ -1783,14 +2520,51 @@ export const firestoreApi = {
       throw new Error('الرمز السري يجب ألا يقل عن 3 رموز.');
     }
 
-    const [pub, emps] = await Promise.all([readHotelPublicDoc(hotelId), readEmployeesDocs(hotelId)]);
+    const empId = generateSafeId('emp');
+    const passwordHash = await hashPin(pass);
+
+    const queueAddEmp = async () => {
+      const cache = await loadOfflineAuthCache(hotelId);
+      if (cache && !cache.employees.some((e) => e.name.toLowerCase() === name.toLowerCase())) {
+        await saveOfflineAuthCache(hotelId, {
+          ...cache,
+          employees: [...cache.employees, { id: empId, name, passwordHash, salary: 0 }],
+          updatedAt: Date.now(),
+        });
+      }
+      return queueHotelMutation({
+        hotelId,
+        type: 'addEmployee',
+        label: 'إضافة موظف',
+        target: name,
+        actorName: sess.name,
+        actorRole: sess.role,
+        idempotencyKey: empId,
+        payload: { empId, name, passwordHash, salary: 0 },
+      });
+    };
+
+    if (isBrowserOffline()) {
+      const cached = await loadProjectedAppState(hotelId);
+      if (cached?.employees.some((e) => e.name.toLowerCase() === name.toLowerCase())) {
+        throw new Error('اسم الموظف مسجل مسبقاً.');
+      }
+      return queueAddEmp();
+    }
+
+    let pub: HotelPublicDoc | null = null;
+    let emps: EmployeeDoc[] = [];
+    try {
+      [pub, emps] = await Promise.all([readHotelPublicDoc(hotelId), readEmployeesDocs(hotelId)]);
+    } catch (err) {
+      if (shouldFallbackOffline(err)) return queueAddEmp();
+      throw err;
+    }
     if (!pub) throw new Error('إعدادات الفندق غير موجودة.');
     if (emps.some((e) => e.name.toLowerCase() === name.toLowerCase())) {
       throw new Error('اسم الموظف مسجل مسبقاً.');
     }
 
-    const empId = generateSafeId('emp');
-    const passwordHash = await hashPin(pass);
     const nextNames = [...emps.map((e) => e.name), name].slice(0, 50);
 
     try {
@@ -1799,6 +2573,7 @@ export const firestoreApi = {
         id: empId,
         name,
         passwordHash,
+        salary: 0,
         ownerUid: pub.ownerUid,
         createdAt: serverTimestamp(),
         updatedAt: serverTimestamp(),
@@ -1809,9 +2584,752 @@ export const firestoreApi = {
       });
       await batch.commit();
     } catch (err) {
+      if (shouldFallbackOffline(err)) return queueAddEmp();
       handleFirestoreError(err, OperationType.WRITE, `hotels/${hotelId}/employees/${empId}`);
     }
 
+    return buildFullAppState(sess);
+  },
+
+  async updateEmployeeSalary(nameOrId: string, salaryRaw: number | string): Promise<AppStateResponse> {
+    const sess = requireAdminSession();
+    const hotelId = sess.hotelId;
+    const key = cleanText(nameOrId, 128);
+    const salary = Math.max(0, Math.min(1000000000, Math.round(cleanNum(salaryRaw))));
+
+    const queueSal = async (empId?: string, empName?: string) =>
+      queueHotelMutation({
+        hotelId,
+        type: 'updateEmployeeSalary',
+        label: 'تحديث راتب موظف',
+        target: empName || key,
+        actorName: sess.name,
+        actorRole: sess.role,
+        payload: { empId: empId || '', employeeName: empName || key, salary },
+      });
+
+    if (isBrowserOffline()) {
+      const cached = await loadProjectedAppState(hotelId);
+      const tgt = cached?.employees.find((e) => e.id === key || e.name === key);
+      return queueSal(tgt?.id, tgt?.name || key);
+    }
+
+    let emps: EmployeeDoc[];
+    try {
+      emps = await readEmployeesDocs(hotelId);
+    } catch (err) {
+      if (shouldFallbackOffline(err)) {
+        const cached = await loadProjectedAppState(hotelId);
+        const tgt = cached?.employees.find((e) => e.id === key || e.name === key);
+        return queueSal(tgt?.id, tgt?.name || key);
+      }
+      throw err;
+    }
+    const target = emps.find((e) => e.id === key || e.name === key);
+    if (!target) throw new Error('تعذر العثور على سجل الموظف المطلوب تعديله.');
+
+    try {
+      await updateDoc(hotelSubDocRef(hotelId, 'employees', target.id), {
+        salary,
+        updatedAt: serverTimestamp(),
+      });
+    } catch (err) {
+      if (shouldFallbackOffline(err)) return queueSal(target.id, target.name);
+      handleFirestoreError(err, OperationType.UPDATE, `hotels/${hotelId}/employees/${target.id}`);
+    }
+
+    return buildFullAppState(sess);
+  },
+
+  async addExpense(payload: {
+    category: string;
+    amount: number | string;
+    expenseDate?: string;
+    note?: string;
+  }): Promise<AppStateResponse> {
+    const sess = requireAdminSession();
+    const hotelId = sess.hotelId;
+    const category = cleanText(payload.category, 100);
+    if (!category) throw new Error('أدخل فئة المصروف.');
+    const amount = Math.round(cleanNum(payload.amount));
+    if (amount <= 0 || amount > 1000000000) {
+      throw new Error('أدخل مبلغ مصروف صحيح أكبر من صفر.');
+    }
+    const expenseDate = cleanDate(payload.expenseDate) || getIsoDateDaysFromNow(0);
+    const note = cleanText(payload.note, 400);
+
+    const expenseId = generateSafeId('exp');
+    if (isBrowserOffline()) {
+      return queueHotelMutation({
+        hotelId,
+        type: 'addExpense',
+        label: 'إضافة مصروف',
+        target: category,
+        actorName: sess.name,
+        actorRole: sess.role,
+        idempotencyKey: expenseId,
+        payload: { expenseId, category, amount, expenseDate, note },
+      });
+    }
+
+    let pub: HotelPublicDoc | null = null;
+    try {
+      pub = await readHotelPublicDoc(hotelId);
+    } catch (err) {
+      if (shouldFallbackOffline(err)) {
+        return queueHotelMutation({
+          hotelId,
+          type: 'addExpense',
+          label: 'إضافة مصروف',
+          target: category,
+          actorName: sess.name,
+          actorRole: sess.role,
+          idempotencyKey: expenseId,
+          payload: { expenseId, category, amount, expenseDate, note },
+        });
+      }
+      throw err;
+    }
+    if (!pub) throw new Error('إعدادات الفندق غير موجودة.');
+    const nextCategories = mergeExpenseCategories(pub.expenseCategories, [category]);
+    const path = `hotels/${hotelId}/expenses/${expenseId}`;
+    try {
+      const batch = writeBatch(db);
+      batch.set(hotelSubDocRef(hotelId, 'expenses', expenseId), {
+        id: expenseId,
+        category,
+        amount,
+        expenseDate,
+        note,
+        recordedBy: cleanText(sess.name, 80) || 'Admin',
+        ownerUid: pub.ownerUid,
+        createdAt: serverTimestamp(),
+      });
+      if (!arraysEqual(pub.expenseCategories, nextCategories)) {
+        batch.update(hotelPublicRef(hotelId), {
+          expenseCategories: nextCategories,
+          updatedAt: serverTimestamp(),
+        });
+      }
+      await batch.commit();
+    } catch (err) {
+      if (shouldFallbackOffline(err)) {
+        return queueHotelMutation({
+          hotelId,
+          type: 'addExpense',
+          label: 'إضافة مصروف',
+          target: category,
+          actorName: sess.name,
+          actorRole: sess.role,
+          idempotencyKey: expenseId,
+          payload: { expenseId, category, amount, expenseDate, note },
+        });
+      }
+      handleFirestoreError(err, OperationType.CREATE, path);
+    }
+
+    return buildFullAppState(sess);
+  },
+
+  async updateExpense(
+    expenseIdRaw: string,
+    payload: {
+      category: string;
+      amount: number | string;
+      expenseDate?: string;
+      note?: string;
+    }
+  ): Promise<AppStateResponse> {
+    const sess = requireAdminSession();
+    const hotelId = sess.hotelId;
+    const expenseId = String(expenseIdRaw || '').trim();
+    if (!isValidTenantId(expenseId)) throw new Error('معرّف المصروف غير صالح.');
+    const category = cleanText(payload.category, 100);
+    if (!category) throw new Error('أدخل فئة المصروف.');
+    const amount = Math.round(cleanNum(payload.amount));
+    if (amount <= 0 || amount > 1000000000) {
+      throw new Error('أدخل مبلغ مصروف صحيح أكبر من صفر.');
+    }
+    const expenseDate = cleanDate(payload.expenseDate) || getIsoDateDaysFromNow(0);
+    const note = cleanText(payload.note, 400);
+
+    if (isBrowserOffline()) {
+      return queueHotelMutation({
+        hotelId,
+        type: 'updateExpense',
+        label: 'تعديل مصروف',
+        target: category,
+        actorName: sess.name,
+        actorRole: sess.role,
+        payload: { expenseId, category, amount, expenseDate, note },
+      });
+    }
+
+    let pub: HotelPublicDoc | null = null;
+    try {
+      pub = await readHotelPublicDoc(hotelId);
+    } catch (err) {
+      if (shouldFallbackOffline(err)) {
+        return queueHotelMutation({
+          hotelId,
+          type: 'updateExpense',
+          label: 'تعديل مصروف',
+          target: category,
+          actorName: sess.name,
+          actorRole: sess.role,
+          payload: { expenseId, category, amount, expenseDate, note },
+        });
+      }
+      throw err;
+    }
+    if (!pub) throw new Error('إعدادات الفندق غير موجودة.');
+    const nextCategories = mergeExpenseCategories(pub.expenseCategories, [category]);
+    const path = `hotels/${hotelId}/expenses/${expenseId}`;
+    try {
+      const batch = writeBatch(db);
+      batch.update(hotelSubDocRef(hotelId, 'expenses', expenseId), {
+        category,
+        amount,
+        expenseDate,
+        note,
+      });
+      if (!arraysEqual(pub.expenseCategories, nextCategories)) {
+        batch.update(hotelPublicRef(hotelId), {
+          expenseCategories: nextCategories,
+          updatedAt: serverTimestamp(),
+        });
+      }
+      await batch.commit();
+    } catch (err) {
+      if (shouldFallbackOffline(err)) {
+        return queueHotelMutation({
+          hotelId,
+          type: 'updateExpense',
+          label: 'تعديل مصروف',
+          target: category,
+          actorName: sess.name,
+          actorRole: sess.role,
+          payload: { expenseId, category, amount, expenseDate, note },
+        });
+      }
+      handleFirestoreError(err, OperationType.UPDATE, path);
+    }
+    return buildFullAppState(sess);
+  },
+
+  async deleteExpense(expenseIdRaw: string): Promise<AppStateResponse> {
+    const sess = requireAdminSession();
+    const hotelId = sess.hotelId;
+    const expenseId = String(expenseIdRaw || '').trim();
+    if (!isValidTenantId(expenseId)) throw new Error('معرّف المصروف غير صالح.');
+    if (isBrowserOffline()) {
+      return queueHotelMutation({
+        hotelId,
+        type: 'deleteExpense',
+        label: 'حذف مصروف',
+        target: expenseId,
+        actorName: sess.name,
+        actorRole: sess.role,
+        payload: { expenseId },
+      });
+    }
+    const path = `hotels/${hotelId}/expenses/${expenseId}`;
+    try {
+      await deleteDoc(hotelSubDocRef(hotelId, 'expenses', expenseId));
+    } catch (err) {
+      if (shouldFallbackOffline(err)) {
+        return queueHotelMutation({
+          hotelId,
+          type: 'deleteExpense',
+          label: 'حذف مصروف',
+          target: expenseId,
+          actorName: sess.name,
+          actorRole: sess.role,
+          payload: { expenseId },
+        });
+      }
+      handleFirestoreError(err, OperationType.DELETE, path);
+    }
+    return buildFullAppState(sess);
+  },
+
+  async addVoucher(payload: {
+    partyName: string;
+    category: string;
+    amount: number | string;
+    voucherDate?: string;
+    note?: string;
+    includeInExpenses?: boolean;
+  }): Promise<{ state: AppStateResponse; voucher: VoucherRecord }> {
+    const sess = requireAdminSession();
+    const hotelId = sess.hotelId;
+    const partyName = cleanText(payload.partyName, 120);
+    if (!partyName) throw new Error('يرجى إدخال اسم المستلم أو الجهة.');
+    const category = cleanText(payload.category, 100);
+    if (!category) throw new Error('أدخل فئة المصروف.');
+    const amount = Math.round(cleanNum(payload.amount));
+    if (amount <= 0 || amount > 1000000000) {
+      throw new Error('أدخل مبلغاً صحيحاً أكبر من صفر.');
+    }
+    const voucherDate = cleanDate(payload.voucherDate) || getIsoDateDaysFromNow(0);
+    const note = cleanText(payload.note, 400);
+    const includeExpense = payload.includeInExpenses !== false;
+    const recordedBy = cleanText(sess.name, 80) || 'Admin';
+
+    const voucherId = generateSafeId('vch');
+    const voucherNumber = generateVoucherNumber();
+    const linkedExpenseId = includeExpense ? generateSafeId('exp') : '';
+    const expNote = cleanText(
+      note ? `${partyName} — ${note} [سند: ${voucherNumber}]` : `${partyName} [سند: ${voucherNumber}]`,
+      400
+    );
+    const created: VoucherRecord = {
+      id: voucherId,
+      voucherNumber,
+      partyName,
+      category,
+      amount,
+      voucherDate,
+      note,
+      recordedBy,
+      linkedExpenseId,
+    };
+
+    const queueVoucherOp = async () => {
+      const state = await queueHotelMutation({
+        hotelId,
+        type: 'addVoucher',
+        label: 'إضافة سند صرف',
+        target: `${partyName} (${voucherNumber})`,
+        actorName: recordedBy,
+        actorRole: sess.role,
+        idempotencyKey: voucherId,
+        payload: {
+          voucherId,
+          voucherNumber,
+          expenseId: linkedExpenseId,
+          partyName,
+          category,
+          amount,
+          voucherDate,
+          note,
+          expNote,
+          recordedBy,
+          includeInExpenses: includeExpense,
+        },
+      });
+      return { state, voucher: created };
+    };
+
+    if (isBrowserOffline()) {
+      return queueVoucherOp();
+    }
+
+    let pub: HotelPublicDoc | null = null;
+    try {
+      pub = await readHotelPublicDoc(hotelId);
+    } catch (err) {
+      if (shouldFallbackOffline(err)) return queueVoucherOp();
+      throw err;
+    }
+    if (!pub) throw new Error('إعدادات الفندق غير موجودة.');
+    const nextCategories = mergeExpenseCategories(pub.expenseCategories, [category]);
+
+    try {
+      const batch = writeBatch(db);
+      batch.set(hotelSubDocRef(hotelId, 'vouchers', voucherId), {
+        id: voucherId,
+        voucherNumber,
+        partyName,
+        category,
+        amount,
+        voucherDate,
+        note,
+        recordedBy,
+        linkedExpenseId,
+        ownerUid: pub.ownerUid,
+        createdAt: serverTimestamp(),
+      });
+      if (linkedExpenseId) {
+        batch.set(hotelSubDocRef(hotelId, 'expenses', linkedExpenseId), {
+          id: linkedExpenseId,
+          category,
+          amount,
+          expenseDate: voucherDate,
+          note: expNote,
+          recordedBy,
+          voucherId,
+          ownerUid: pub.ownerUid,
+          createdAt: serverTimestamp(),
+        });
+      }
+      if (!arraysEqual(pub.expenseCategories, nextCategories)) {
+        batch.update(hotelPublicRef(hotelId), {
+          expenseCategories: nextCategories,
+          updatedAt: serverTimestamp(),
+        });
+      }
+      await batch.commit();
+    } catch (err) {
+      if (shouldFallbackOffline(err)) return queueVoucherOp();
+      handleFirestoreError(err, OperationType.CREATE, `hotels/${hotelId}/vouchers/${voucherId}`);
+    }
+
+    const state = await buildFullAppState(sess);
+    return { state, voucher: created };
+  },
+
+  async deleteVoucher(voucherIdRaw: string, linkedExpenseIdRaw?: string): Promise<AppStateResponse> {
+    const sess = requireAdminSession();
+    const hotelId = sess.hotelId;
+    const voucherId = String(voucherIdRaw || '').trim();
+    if (!isValidTenantId(voucherId)) throw new Error('معرّف السند غير صالح.');
+    const linkedId = String(linkedExpenseIdRaw || '').trim();
+
+    const queueDelVoucher = async () =>
+      queueHotelMutation({
+        hotelId,
+        type: 'deleteVoucher',
+        label: 'حذف سند صرف',
+        target: voucherId,
+        actorName: cleanText(sess.name, 80) || 'Admin',
+        actorRole: sess.role,
+        payload: {
+          voucherId,
+          linkedExpenseId: linkedId,
+        },
+      });
+
+    if (isBrowserOffline()) {
+      return queueDelVoucher();
+    }
+
+    try {
+      const batch = writeBatch(db);
+      batch.delete(hotelSubDocRef(hotelId, 'vouchers', voucherId));
+      if (linkedId && isValidTenantId(linkedId)) {
+        batch.delete(hotelSubDocRef(hotelId, 'expenses', linkedId));
+      }
+      await batch.commit();
+    } catch (err) {
+      if (shouldFallbackOffline(err)) return queueDelVoucher();
+      handleFirestoreError(err, OperationType.DELETE, `hotels/${hotelId}/vouchers/${voucherId}`);
+    }
+    return buildFullAppState(sess);
+  },
+
+  async addDailyExpense(payload: {
+    category: string;
+    partyName?: string;
+    amount: number | string;
+    expenseDate?: string;
+    note?: string;
+    actorTicket: string;
+  }): Promise<{ voucher: VoucherRecord; expenseCategories: string[] }> {
+    const sess = requireHotelSession();
+    const hotelId = sess.hotelId;
+    if (!payload.actorTicket) {
+      throw new Error('يرجى إدخال الرمز السري للموظف لتأكيد المصروف.');
+    }
+    const verifiedActor = cleanText(consumeActorTicket(sess, payload.actorTicket), 80) || sess.name;
+    const category = cleanText(payload.category, 100);
+    if (!category) throw new Error('أدخل فئة المصروف.');
+    const amount = Math.round(cleanNum(payload.amount));
+    if (amount <= 0 || amount > 1000000000) {
+      throw new Error('أدخل مبلغ مصروف صحيح أكبر من صفر.');
+    }
+    const partyName = cleanText(payload.partyName || verifiedActor, 120) || verifiedActor;
+    const expenseDate = cleanDate(payload.expenseDate) || getIsoDateDaysFromNow(0);
+    const rawNote = cleanText(payload.note, 340);
+
+    const expenseId = generateSafeId('exp');
+    const voucherId = generateSafeId('vch');
+    const voucherNumber = generateVoucherNumber();
+    const expNote = cleanText(
+      rawNote
+        ? `${partyName} — ${rawNote} [سند: ${voucherNumber}]`
+        : `${partyName} [سند: ${voucherNumber}]`,
+      400
+    );
+
+    const buildOfflineDailyResult = async () => {
+      const nextState = await queueHotelMutation({
+        hotelId,
+        type: 'addDailyExpense',
+        label: 'مصروف يومي',
+        target: `${category} — ${partyName}`,
+        actorName: verifiedActor,
+        actorRole: sess.role,
+        idempotencyKey: voucherId,
+        payload: {
+          expenseId,
+          voucherId,
+          voucherNumber,
+          partyName,
+          category,
+          amount,
+          expenseDate,
+          note: rawNote,
+          expNote,
+          recordedBy: verifiedActor,
+        },
+      });
+      return {
+        voucher: {
+          id: voucherId,
+          voucherNumber,
+          partyName,
+          category,
+          amount,
+          voucherDate: expenseDate,
+          note: rawNote,
+          recordedBy: verifiedActor,
+          linkedExpenseId: expenseId,
+        },
+        expenseCategories: nextState.expenseCategories || [category],
+      };
+    };
+
+    if (isBrowserOffline()) {
+      return buildOfflineDailyResult();
+    }
+
+    let pub: HotelPublicDoc | null = null;
+    try {
+      pub = await readHotelPublicDoc(hotelId);
+    } catch (err) {
+      if (shouldFallbackOffline(err)) return buildOfflineDailyResult();
+      throw err;
+    }
+    if (!pub) throw new Error('إعدادات الفندق غير موجودة.');
+    const nextCategories = mergeExpenseCategories(pub.expenseCategories, [category]);
+
+    try {
+      const batch = writeBatch(db);
+      batch.set(hotelSubDocRef(hotelId, 'expenses', expenseId), {
+        id: expenseId,
+        category,
+        amount,
+        expenseDate,
+        note: expNote,
+        recordedBy: verifiedActor,
+        voucherId,
+        ownerUid: pub.ownerUid,
+        createdAt: serverTimestamp(),
+      });
+      batch.set(hotelSubDocRef(hotelId, 'vouchers', voucherId), {
+        id: voucherId,
+        voucherNumber,
+        partyName,
+        category,
+        amount,
+        voucherDate: expenseDate,
+        note: rawNote,
+        recordedBy: verifiedActor,
+        linkedExpenseId: expenseId,
+        ownerUid: pub.ownerUid,
+        createdAt: serverTimestamp(),
+      });
+      if (!arraysEqual(pub.expenseCategories, nextCategories)) {
+        batch.update(hotelPublicRef(hotelId), {
+          expenseCategories: nextCategories,
+          updatedAt: serverTimestamp(),
+        });
+      }
+      await batch.commit();
+    } catch (err) {
+      if (shouldFallbackOffline(err)) {
+        return buildOfflineDailyResult();
+      }
+      handleFirestoreError(err, OperationType.CREATE, `hotels/${hotelId}/expenses/${expenseId}`);
+    }
+
+    return {
+      voucher: {
+        id: voucherId,
+        voucherNumber,
+        partyName,
+        category,
+        amount,
+        voucherDate: expenseDate,
+        note: rawNote,
+        recordedBy: verifiedActor,
+        linkedExpenseId: expenseId,
+      },
+      expenseCategories: nextCategories,
+    };
+  },
+
+  async addHrEntry(payload: {
+    employeeName: string;
+    kind: HrEntryKind;
+    amount?: number | string;
+    leaveDays?: number | string;
+    fromDate?: string;
+    toDate?: string;
+    entryDate?: string;
+    note?: string;
+  }): Promise<AppStateResponse> {
+    const sess = requireAdminSession();
+    const hotelId = sess.hotelId;
+    const employeeName = cleanText(payload.employeeName, 60);
+    if (!employeeName) throw new Error('يرجى اختيار الموظف.');
+    const kind: HrEntryKind = payload.kind === 'leave' ? 'leave' : 'advance';
+    const note = cleanText(payload.note, 400);
+    const today = getIsoDateDaysFromNow(0);
+
+    let amount = 0;
+    let leaveDays = 0;
+    let fromDate = '';
+    let toDate = '';
+    let entryDate = cleanDate(payload.entryDate) || today;
+
+    if (kind === 'advance') {
+      amount = Math.round(cleanNum(payload.amount));
+      if (amount <= 0 || amount > 1000000000) {
+        throw new Error('أدخل مبلغ السلفة أكبر من صفر.');
+      }
+    } else {
+      fromDate = cleanDate(payload.fromDate) || entryDate;
+      toDate = cleanDate(payload.toDate) || fromDate;
+      if (toDate < fromDate) {
+        throw new Error('تاريخ نهاية الإجازة يجب أن يكون مساوياً أو بعد تاريخ البداية.');
+      }
+      const spanDays = calcNightsBetweenDates(fromDate, toDate) + 1;
+      const providedDays = Math.round(cleanNum(payload.leaveDays));
+      leaveDays = Math.max(1, Math.min(366, providedDays > 0 ? providedDays : spanDays));
+      entryDate = fromDate;
+    }
+
+    const entryId = generateSafeId('hr');
+    if (isBrowserOffline()) {
+      return queueHotelMutation({
+        hotelId,
+        type: 'addHrEntry',
+        label: kind === 'leave' ? 'تسجيل إجازة' : 'تسجيل سلفة',
+        target: employeeName,
+        actorName: sess.name,
+        actorRole: sess.role,
+        idempotencyKey: entryId,
+        payload: { entryId, employeeName, kind, amount, leaveDays, fromDate, toDate, entryDate, note },
+      });
+    }
+
+    let ownerUid = '';
+    try {
+      ownerUid = await resolveHotelOwnerUid(hotelId);
+    } catch (err) {
+      if (shouldFallbackOffline(err)) {
+        return queueHotelMutation({
+          hotelId,
+          type: 'addHrEntry',
+          label: kind === 'leave' ? 'تسجيل إجازة' : 'تسجيل سلفة',
+          target: employeeName,
+          actorName: sess.name,
+          actorRole: sess.role,
+          idempotencyKey: entryId,
+          payload: { entryId, employeeName, kind, amount, leaveDays, fromDate, toDate, entryDate, note },
+        });
+      }
+      throw err;
+    }
+    const path = `hotels/${hotelId}/hr_entries/${entryId}`;
+    try {
+      await setDoc(hotelSubDocRef(hotelId, 'hr_entries', entryId), {
+        id: entryId,
+        employeeName,
+        kind,
+        amount,
+        leaveDays,
+        fromDate,
+        toDate,
+        entryDate,
+        note,
+        ownerUid,
+        createdAt: serverTimestamp(),
+      });
+    } catch (err) {
+      if (shouldFallbackOffline(err)) {
+        return queueHotelMutation({
+          hotelId,
+          type: 'addHrEntry',
+          label: kind === 'leave' ? 'تسجيل إجازة' : 'تسجيل سلفة',
+          target: employeeName,
+          actorName: sess.name,
+          actorRole: sess.role,
+          idempotencyKey: entryId,
+          payload: { entryId, employeeName, kind, amount, leaveDays, fromDate, toDate, entryDate, note },
+        });
+      }
+      handleFirestoreError(err, OperationType.CREATE, path);
+    }
+
+    return buildFullAppState(sess);
+  },
+
+  async deleteHrEntry(entryIdRaw: string): Promise<AppStateResponse> {
+    const sess = requireAdminSession();
+    const hotelId = sess.hotelId;
+    const entryId = String(entryIdRaw || '').trim();
+    if (!isValidTenantId(entryId)) throw new Error('معرّف السجل غير صالح.');
+    if (isBrowserOffline()) {
+      return queueHotelMutation({
+        hotelId,
+        type: 'deleteHrEntry',
+        label: 'حذف سجل موظف',
+        target: entryId,
+        actorName: sess.name,
+        actorRole: sess.role,
+        payload: { entryId },
+      });
+    }
+    const path = `hotels/${hotelId}/hr_entries/${entryId}`;
+    try {
+      await deleteDoc(hotelSubDocRef(hotelId, 'hr_entries', entryId));
+    } catch (err) {
+      if (shouldFallbackOffline(err)) {
+        return queueHotelMutation({
+          hotelId,
+          type: 'deleteHrEntry',
+          label: 'حذف سجل موظف',
+          target: entryId,
+          actorName: sess.name,
+          actorRole: sess.role,
+          payload: { entryId },
+        });
+      }
+      handleFirestoreError(err, OperationType.DELETE, path);
+    }
+    return buildFullAppState(sess);
+  },
+
+  async updateTaxPercent(taxRaw: number | string): Promise<AppStateResponse> {
+    const sess = requireAdminSession();
+    const hotelId = sess.hotelId;
+    const taxPercent = Math.max(0, Math.min(100, Math.round(cleanNum(taxRaw) * 100) / 100));
+    const queueTax = () =>
+      queueHotelMutation({
+        hotelId,
+        type: 'updateTaxPercent',
+        label: 'تحديث نسبة الضريبة',
+        target: `${taxPercent}%`,
+        actorName: sess.name,
+        actorRole: sess.role,
+        payload: { taxPercent },
+      });
+
+    if (isBrowserOffline()) return queueTax();
+
+    const path = `hotels/${hotelId}/config/private`;
+    try {
+      await updateDoc(hotelPrivateRef(hotelId), {
+        taxPercent,
+        updatedAt: serverTimestamp(),
+      });
+    } catch (err) {
+      if (shouldFallbackOffline(err)) return queueTax();
+      handleFirestoreError(err, OperationType.UPDATE, path);
+    }
     return buildFullAppState(sess);
   },
 
@@ -1819,7 +3337,9 @@ export const firestoreApi = {
     idx: number,
     originalName: string,
     newNameRaw: string,
-    newPassRaw: string
+    newPassRaw: string,
+    salaryRaw?: number | string,
+    accessRoleRaw?: EmployeeAccessRole
   ): Promise<AppStateResponse> {
     const sess = requireAdminSession();
     const hotelId = sess.hotelId;
@@ -1833,7 +3353,69 @@ export const firestoreApi = {
       throw new Error('الرمز السري يجب ألا يقل عن 3 رموز.');
     }
 
-    const emps = await readEmployeesDocs(hotelId);
+    const nextHashIfChanged = newPass ? await hashPin(newPass) : '';
+    const nextSalaryIfProvided =
+      salaryRaw !== undefined
+        ? Math.max(0, Math.min(1000000000, Math.round(cleanNum(salaryRaw))))
+        : undefined;
+    const nextRoleIfProvided = normalizeEmployeeAccessRole(accessRoleRaw);
+
+    const queueEmpUpdate = async (empId?: string) => {
+      const cache = await loadOfflineAuthCache(hotelId);
+      if (cache) {
+        await saveOfflineAuthCache(hotelId, {
+          ...cache,
+          employees: cache.employees.map((e) =>
+            (empId && e.id === empId) || e.name === originalName
+              ? {
+                  ...e,
+                  name: newName,
+                  ...(nextHashIfChanged ? { passwordHash: nextHashIfChanged } : {}),
+                  ...(nextSalaryIfProvided !== undefined ? { salary: nextSalaryIfProvided } : {}),
+                  ...(nextRoleIfProvided ? { accessRole: nextRoleIfProvided } : {}),
+                }
+              : e
+          ),
+          updatedAt: Date.now(),
+        });
+      }
+      return queueHotelMutation({
+        hotelId,
+        type: 'updateEmployee',
+        label: 'تعديل موظف',
+        target: newName,
+        actorName: sess.name,
+        actorRole: sess.role,
+        payload: {
+          empId: empId || '',
+          originalName,
+          newName,
+          ...(nextHashIfChanged ? { passwordHash: nextHashIfChanged } : {}),
+          ...(nextSalaryIfProvided !== undefined ? { salary: nextSalaryIfProvided } : {}),
+          ...(nextRoleIfProvided ? { accessRole: nextRoleIfProvided } : {}),
+        },
+      });
+    };
+
+    if (isBrowserOffline()) {
+      const cached = await loadProjectedAppState(hotelId);
+      const empsList = cached?.employees || [];
+      let tgt = empsList.find((e) => e.name === originalName);
+      if (!tgt && Number.isInteger(idx) && idx >= 0 && idx < empsList.length) tgt = empsList[idx];
+      return queueEmpUpdate(tgt?.id);
+    }
+
+    let emps: EmployeeDoc[];
+    try {
+      emps = await readEmployeesDocs(hotelId);
+    } catch (err) {
+      if (shouldFallbackOffline(err)) {
+        const cached = await loadProjectedAppState(hotelId);
+        const tgt = cached?.employees.find((e) => e.name === originalName);
+        return queueEmpUpdate(tgt?.id);
+      }
+      throw err;
+    }
     let targetIdx = emps.findIndex((e) => e.name === originalName);
     if (targetIdx === -1 && Number.isInteger(idx) && idx >= 0 && idx < emps.length) {
       targetIdx = idx;
@@ -1844,7 +3426,9 @@ export const firestoreApi = {
     }
 
     const target = emps[targetIdx];
-    const nextHash = newPass ? await hashPin(newPass) : target.passwordHash;
+    const nextHash = nextHashIfChanged || target.passwordHash;
+    const nextSalary = nextSalaryIfProvided !== undefined ? nextSalaryIfProvided : Number(target.salary || 0);
+    const nextRole = nextRoleIfProvided || normalizeEmployeeAccessRole(target.accessRole) || 'full';
     const nextNames = emps.map((e, i) => (i === targetIdx ? newName : e.name)).slice(0, 50);
 
     try {
@@ -1852,6 +3436,8 @@ export const firestoreApi = {
       batch.update(hotelSubDocRef(hotelId, 'employees', target.id), {
         name: newName,
         passwordHash: nextHash,
+        salary: nextSalary,
+        accessRole: nextRole,
         updatedAt: serverTimestamp(),
       });
       batch.update(hotelPublicRef(hotelId), {
@@ -1860,6 +3446,7 @@ export const firestoreApi = {
       });
       await batch.commit();
     } catch (err) {
+      if (shouldFallbackOffline(err)) return queueEmpUpdate(target.id);
       handleFirestoreError(err, OperationType.UPDATE, `hotels/${hotelId}/employees/${target.id}`);
     }
 
@@ -1869,7 +3456,46 @@ export const firestoreApi = {
   async deleteEmployee(idx: number, name: string): Promise<AppStateResponse> {
     const sess = requireAdminSession();
     const hotelId = sess.hotelId;
-    const emps = await readEmployeesDocs(hotelId);
+
+    const queueDelEmp = async (empId?: string) => {
+      const cache = await loadOfflineAuthCache(hotelId);
+      if (cache) {
+        await saveOfflineAuthCache(hotelId, {
+          ...cache,
+          employees: cache.employees.filter((e) => !((empId && e.id === empId) || e.name === name)),
+          updatedAt: Date.now(),
+        });
+      }
+      return queueHotelMutation({
+        hotelId,
+        type: 'deleteEmployee',
+        label: 'حذف موظف',
+        target: name,
+        actorName: sess.name,
+        actorRole: sess.role,
+        payload: { empId: empId || '', name },
+      });
+    };
+
+    if (isBrowserOffline()) {
+      const cached = await loadProjectedAppState(hotelId);
+      const empsList = cached?.employees || [];
+      let tgt = empsList.find((e) => e.name === name);
+      if (!tgt && Number.isInteger(idx) && idx >= 0 && idx < empsList.length) tgt = empsList[idx];
+      return queueDelEmp(tgt?.id);
+    }
+
+    let emps: EmployeeDoc[];
+    try {
+      emps = await readEmployeesDocs(hotelId);
+    } catch (err) {
+      if (shouldFallbackOffline(err)) {
+        const cached = await loadProjectedAppState(hotelId);
+        const tgt = cached?.employees.find((e) => e.name === name);
+        return queueDelEmp(tgt?.id);
+      }
+      throw err;
+    }
     let targetIdx = emps.findIndex((e) => e.name === name);
     if (targetIdx === -1 && Number.isInteger(idx) && idx >= 0 && idx < emps.length) {
       targetIdx = idx;
@@ -1888,6 +3514,7 @@ export const firestoreApi = {
       });
       await batch.commit();
     } catch (err) {
+      if (shouldFallbackOffline(err)) return queueDelEmp(target.id);
       handleFirestoreError(err, OperationType.DELETE, `hotels/${hotelId}/employees/${target.id}`);
     }
 
@@ -1898,23 +3525,91 @@ export const firestoreApi = {
     numberRaw: string,
     typeRaw: string,
     bedsRaw: string,
-    imagesRaw: string[] = []
+    imagesRaw: string[] = [],
+    floorRaw = ''
   ): Promise<AppStateResponse> {
     const sess = requireAdminSession();
     const hotelId = sess.hotelId;
     const number = cleanText(numberRaw, 30);
     const type = String(typeRaw || '').trim() as RoomType;
     const beds = normalizeBedsFormula(bedsRaw, '1').slice(0, 20);
+    const floor = cleanText(floorRaw, 20);
     if (!number) throw new Error('أدخل رقم الغرفة.');
     if (!ROOM_TYPES.includes(type)) throw new Error('نوع الغرفة غير صالح.');
 
-    const [pub, rooms] = await Promise.all([readHotelPublicDoc(hotelId), readRoomsDocs(hotelId)]);
+    const queueAddRoom = async (existingRooms?: RoomData[]) => {
+      const roomsList = existingRooms || [];
+      if (roomsList.some((r) => r.number.toLowerCase() === number.toLowerCase())) {
+        throw new Error(`رقم الغرفة (${number}) موجود مسبقاً!`);
+      }
+      const maxRow = roomsList.reduce((m, r) => Math.max(m, Number(r.rowIndex) || 1), 1);
+      const localRowIndex = Math.max(2, maxRow + 1);
+      if (localRowIndex > 5000) {
+        throw new Error('تم الوصول إلى الحد الأقصى لعدد الغرف (5000).');
+      }
+      const localRoomId = `room_${localRowIndex}`;
+      const imageRefs: string[] = [];
+      const previewImages: string[] = [];
+      for (const img of imagesRaw.slice(0, 6)) {
+        const val = String(img || '').trim();
+        if (!val) continue;
+        if (val.startsWith('data:image/')) {
+          imageRefs.push(await savePendingOfflineImage(hotelId, 'public', val));
+          previewImages.push(val);
+        } else {
+          const clean = cleanExternalOrRefUrl(val);
+          if (clean) {
+            imageRefs.push(clean);
+            previewImages.push(clean);
+          }
+        }
+      }
+      return queueHotelMutation({
+        hotelId,
+        type: 'addRoom',
+        label: 'إضافة غرفة',
+        target: `غرفة ${number}`,
+        actorName: sess.name,
+        actorRole: sess.role,
+        idempotencyKey: `add_room_${number.toLowerCase()}`,
+        payload: {
+          rowIndex: localRowIndex,
+          roomId: localRoomId,
+          number,
+          type,
+          beds,
+          floor,
+          images: imageRefs,
+          previewImages,
+        },
+      });
+    };
+
+    if (isBrowserOffline()) {
+      const cached = await loadProjectedAppState(hotelId);
+      return queueAddRoom(cached?.rooms);
+    }
+
+    let pub: HotelPublicDoc | null = null;
+    let rooms: RoomDoc[];
+    try {
+      [pub, rooms] = await Promise.all([readHotelPublicDoc(hotelId), readRoomsDocs(hotelId)]);
+    } catch (err) {
+      if (shouldFallbackOffline(err)) {
+        const cached = await loadProjectedAppState(hotelId);
+        return queueAddRoom(cached?.rooms);
+      }
+      throw err;
+    }
     if (!pub) throw new Error('إعدادات الفندق غير موجودة.');
     if (rooms.some((r) => r.number.toLowerCase() === number.toLowerCase())) {
       throw new Error(`رقم الغرفة (${number}) موجود مسبقاً!`);
     }
 
     const rowIndex = Math.max(2, Number(pub.nextRowCounter || 2));
+    if (rowIndex > 5000) {
+      throw new Error('تم الوصول إلى الحد الأقصى لعدد الغرف (5000).');
+    }
     const roomId = `room_${rowIndex}`;
 
     const imageRefs: string[] = [];
@@ -1935,6 +3630,7 @@ export const firestoreApi = {
       number,
       type,
       beds,
+      floor,
       status: 'متاحة',
       fromDate: '',
       toDate: '',
@@ -1967,17 +3663,46 @@ export const firestoreApi = {
       ownerUid: pub.ownerUid,
     };
 
+    const createdRoomId = { id: roomId };
     try {
-      const batch = writeBatch(db);
-      batch.set(hotelSubDocRef(hotelId, 'rooms', roomId), buildWritableRoomFields(newRoom));
-      batch.set(hotelSubDocRef(hotelId, 'public_rooms', roomId), toPublicRoomPayload(newRoom));
-      batch.update(hotelPublicRef(hotelId), {
-        nextRowCounter: rowIndex + 1,
-        updatedAt: serverTimestamp(),
+      await runTransaction(db, async (tx) => {
+        const pubSnap = await tx.get(hotelPublicRef(hotelId));
+        if (!pubSnap.exists()) throw new Error('إعدادات الفندق غير موجودة.');
+        const freshPub = pubSnap.data() as HotelPublicDoc;
+        const freshRowIndex = Math.max(2, Number(freshPub.nextRowCounter || 2));
+        if (freshRowIndex > 5000) {
+          throw new Error('تم الوصول إلى الحد الأقصى لعدد الغرف (5000).');
+        }
+        const freshRoomId = `room_${freshRowIndex}`;
+        const existingSnap = await tx.get(hotelSubDocRef(hotelId, 'rooms', freshRoomId));
+        if (existingSnap.exists()) {
+          throw new Error('حدث تعارض أثناء إنشاء الغرفة. يرجى المحاولة مرة أخرى.');
+        }
+        const roomPayload: RoomDoc = {
+          ...newRoom,
+          id: freshRoomId,
+          rowIndex: freshRowIndex,
+          ownerUid: freshPub.ownerUid,
+        };
+        createdRoomId.id = freshRoomId;
+        tx.set(hotelSubDocRef(hotelId, 'rooms', freshRoomId), buildWritableRoomFields(roomPayload));
+        tx.set(hotelSubDocRef(hotelId, 'public_rooms', freshRoomId), toPublicRoomPayload(roomPayload));
+        tx.update(hotelPublicRef(hotelId), {
+          nextRowCounter: freshRowIndex + 1,
+          updatedAt: serverTimestamp(),
+        });
       });
-      await batch.commit();
     } catch (err) {
-      handleFirestoreError(err, OperationType.CREATE, `hotels/${hotelId}/rooms/${roomId}`);
+      if (shouldFallbackOffline(err)) {
+        return queueAddRoom(rooms.map((r) => mapRoomDocToRoomData(r, r.images || [])));
+      }
+      if (
+        err instanceof Error &&
+        (err.message.includes('تعارض') || err.message.includes('الحد الأقصى لعدد الغرف'))
+      ) {
+        throw err;
+      }
+      handleFirestoreError(err, OperationType.CREATE, `hotels/${hotelId}/rooms/${createdRoomId.id}`);
     }
 
     return buildFullAppState(sess);
@@ -1989,17 +3714,84 @@ export const firestoreApi = {
     typeRaw: string,
     bedsRaw: string,
     imagesRaw?: string[],
-    isMaintenance?: boolean
+    isMaintenance?: boolean,
+    floorRaw?: string
   ): Promise<AppStateResponse> {
     const sess = requireAdminSession();
     const hotelId = sess.hotelId;
     const number = cleanText(numberRaw, 30);
     const type = String(typeRaw || '').trim() as RoomType;
     const beds = normalizeBedsFormula(bedsRaw, '1').slice(0, 20);
+    const floorIfProvided = floorRaw !== undefined ? cleanText(floorRaw, 20) : undefined;
     if (!number) throw new Error('أدخل رقم الغرفة.');
     if (!ROOM_TYPES.includes(type)) throw new Error('نوع الغرفة غير صالح.');
 
-    const rooms = await readRoomsDocs(hotelId);
+    const queueUpdateRoom = async (existingRooms?: RoomData[]) => {
+      const roomsList = existingRooms || [];
+      const target = roomsList.find((r) => r.rowIndex === rowIndex);
+      if (roomsList.length > 0 && !target) throw new Error('تعذر العثور على الغرفة.');
+      if (roomsList.some((r) => r.rowIndex !== rowIndex && r.number.toLowerCase() === number.toLowerCase())) {
+        throw new Error(`رقم الغرفة (${number}) مستخدم لغرفة أخرى!`);
+      }
+      if (target && typeof isMaintenance === 'boolean' && target.status === 'مشغولة' && isMaintenance) {
+        throw new Error('لا يمكن وضع غرفة مشغولة تحت الصيانة.');
+      }
+      const qPayload: Record<string, unknown> = {
+        rowIndex,
+        number,
+        type,
+        beds,
+        roomNumber: target?.number || number,
+        ...(typeof isMaintenance === 'boolean' ? { isMaintenance } : {}),
+        ...(floorIfProvided !== undefined ? { floor: floorIfProvided } : {}),
+      };
+      if (Array.isArray(imagesRaw)) {
+        const refs: string[] = [];
+        const previews: string[] = [];
+        for (const img of imagesRaw.slice(0, 6)) {
+          const val = String(img || '').trim();
+          if (!val) continue;
+          if (val.startsWith('data:image/')) {
+            refs.push(await savePendingOfflineImage(hotelId, 'public', val));
+            previews.push(val);
+          } else {
+            const clean = cleanExternalOrRefUrl(val);
+            if (clean) {
+              refs.push(clean);
+              previews.push(clean);
+            }
+          }
+        }
+        qPayload.images = refs;
+        qPayload.previewImages = previews;
+      }
+      return queueHotelMutation({
+        hotelId,
+        type: 'updateRoom',
+        label: 'تعديل غرفة',
+        target: `غرفة ${number}`,
+        actorName: sess.name,
+        actorRole: sess.role,
+        rooms: target ? [target] : undefined,
+        payload: qPayload,
+      });
+    };
+
+    if (isBrowserOffline()) {
+      const cached = await loadProjectedAppState(hotelId);
+      return queueUpdateRoom(cached?.rooms);
+    }
+
+    let rooms: RoomDoc[];
+    try {
+      rooms = await readRoomsDocs(hotelId);
+    } catch (err) {
+      if (shouldFallbackOffline(err)) {
+        const cached = await loadProjectedAppState(hotelId);
+        return queueUpdateRoom(cached?.rooms);
+      }
+      throw err;
+    }
     const target = rooms.find((r) => r.rowIndex === rowIndex);
     if (!target) throw new Error('تعذر العثور على الغرفة.');
     if (rooms.some((r) => r.rowIndex !== rowIndex && r.number.toLowerCase() === number.toLowerCase())) {
@@ -2023,32 +3815,12 @@ export const firestoreApi = {
     updated.number = number;
     updated.type = type;
     updated.beds = beds;
+    if (floorIfProvided !== undefined) {
+      updated.floor = floorIfProvided;
+    }
 
     if (Array.isArray(imagesRaw)) {
-      const nextImgs: string[] = [];
-      const cachePrefix = `${hotelId}::`;
-      for (const item of imagesRaw.slice(0, 6)) {
-        const val = String(item || '').trim();
-        if (!val) continue;
-        if (val.startsWith('data:image/')) {
-          let matchedId = '';
-          for (const [mKey, mData] of mediaCache.entries()) {
-            if (mKey.startsWith(cachePrefix) && mData === val) {
-              matchedId = mKey.slice(cachePrefix.length);
-              break;
-            }
-          }
-          nextImgs.push(
-            matchedId
-              ? `media:${matchedId}`
-              : await persistMediaIfDataUrl(val, 'public', hotelId, target.ownerUid)
-          );
-        } else {
-          const clean = cleanExternalOrRefUrl(val);
-          if (clean) nextImgs.push(clean);
-        }
-      }
-      updated.images = nextImgs;
+      updated.images = await persistMediaRefList(imagesRaw, hotelId, target.ownerUid, 6);
     }
 
     try {
@@ -2057,16 +3829,207 @@ export const firestoreApi = {
       batch.set(hotelSubDocRef(hotelId, 'public_rooms', updated.id), toPublicRoomPayload(updated));
       await batch.commit();
     } catch (err) {
+      if (shouldFallbackOffline(err)) {
+        return queueUpdateRoom(rooms.map((r) => mapRoomDocToRoomData(r, r.images || [])));
+      }
       handleFirestoreError(err, OperationType.UPDATE, `hotels/${hotelId}/rooms/${updated.id}`);
     }
 
     return buildFullAppState(sess);
   },
 
-  async setRoomMaintenance(rowIndex: number, underMaintenance: boolean): Promise<AppStateResponse> {
+  async bulkAddRoomsForFloor(payload: {
+    floor: string;
+    prefix?: string;
+    startNum: number;
+    endNum: number;
+    type: string;
+    beds: string;
+  }): Promise<{ state: AppStateResponse; addedCount: number; skippedCount: number }> {
+    const sess = requireAdminSession();
+    const hotelId = sess.hotelId;
+    const floor = cleanText(payload.floor, 20);
+    const prefix = cleanText(payload.prefix || '', 10).toUpperCase();
+    const startNum = Math.floor(Number(payload.startNum));
+    const endNum = Math.floor(Number(payload.endNum));
+    const type = String(payload.type || 'مفردة').trim() as RoomType;
+    const beds = normalizeBedsFormula(payload.beds, '1').slice(0, 20);
+
+    if (!Number.isFinite(startNum) || !Number.isFinite(endNum) || startNum < 0 || endNum < startNum) {
+      throw new Error('نطاق أرقام الغرف غير صالح.');
+    }
+    const count = endNum - startNum + 1;
+    if (count > 60) {
+      throw new Error('الحد الأقصى للإضافة الجماعية في المرة الواحدة هو 60 غرفة.');
+    }
+    if (!ROOM_TYPES.includes(type)) throw new Error('نوع الغرفة غير صالح.');
+
+    const existingRooms = await readRoomsDocs(hotelId);
+    const existingNums = new Set(existingRooms.map((r) => r.number.trim().toLowerCase()));
+    const numbersToAdd: string[] = [];
+    let skippedCount = 0;
+    for (let n = startNum; n <= endNum; n++) {
+      const numStr = cleanText(`${prefix}${n}`, 30).toUpperCase();
+      if (!numStr || existingNums.has(numStr.toLowerCase())) {
+        skippedCount++;
+        continue;
+      }
+      existingNums.add(numStr.toLowerCase());
+      numbersToAdd.push(numStr);
+    }
+
+    if (numbersToAdd.length === 0) {
+      return { state: await buildFullAppState(sess), addedCount: 0, skippedCount };
+    }
+
+    await runTransaction(db, async (tx) => {
+      const pubSnap = await tx.get(hotelPublicRef(hotelId));
+      if (!pubSnap.exists()) throw new Error('إعدادات الفندق غير موجودة.');
+      const freshPub = pubSnap.data() as HotelPublicDoc;
+      let cursor = Math.max(2, Number(freshPub.nextRowCounter || 2));
+      if (cursor + numbersToAdd.length - 1 > 5000) {
+        throw new Error('تم الوصول إلى الحد الأقصى لعدد الغرف (5000).');
+      }
+      for (const roomNum of numbersToAdd) {
+        const roomId = `room_${cursor}`;
+        const roomPayload: RoomDoc = {
+          id: roomId,
+          rowIndex: cursor,
+          number: roomNum,
+          type,
+          beds,
+          floor,
+          status: 'متاحة',
+          fromDate: '',
+          toDate: '',
+          guestName: '',
+          companyName: '',
+          phone: '',
+          nights: '',
+          guestsCount: '',
+          price: '',
+          discountPercent: '',
+          discountAmount: '',
+          totalAmount: '',
+          groupPersonPrice: '',
+          paidAmount: '',
+          remainingAmount: '',
+          notes: '',
+          paymentMethod: 'نقدي',
+          lastModifiedBy: '',
+          images: [],
+          hasBooking: false,
+          bookingStatus: '',
+          bookingFrom: '',
+          bookingTo: '',
+          bookingCustomer: '',
+          bookingPhone: '',
+          bookingPrice: '',
+          bookingBy: '',
+          bookingPayment: 'FIB',
+          bookingDeposit: '',
+          ownerUid: freshPub.ownerUid,
+        };
+        tx.set(hotelSubDocRef(hotelId, 'rooms', roomId), buildWritableRoomFields(roomPayload));
+        tx.set(hotelSubDocRef(hotelId, 'public_rooms', roomId), toPublicRoomPayload(roomPayload));
+        cursor++;
+      }
+      tx.update(hotelPublicRef(hotelId), {
+        nextRowCounter: cursor,
+        updatedAt: serverTimestamp(),
+      });
+    });
+
+    return {
+      state: await buildFullAppState(sess),
+      addedCount: numbersToAdd.length,
+      skippedCount,
+    };
+  },
+
+  async autoAssignMissingFloors(): Promise<{ state: AppStateResponse; updatedCount: number }> {
     const sess = requireAdminSession();
     const hotelId = sess.hotelId;
     const rooms = await readRoomsDocs(hotelId);
+    const infer = (numRaw: string): string => {
+      const clean = String(numRaw || '').trim().toUpperCase();
+      if (!clean) return '';
+      if (/^G\d/.test(clean) || clean === 'G') return 'G';
+      if (/^M\d/.test(clean) || clean === 'M') return 'M';
+      const match = clean.match(/\d+/);
+      if (!match) return '';
+      const digits = match[0];
+      if (digits.length === 4) {
+        const f = parseInt(digits.slice(0, 2), 10);
+        return f > 0 ? String(f) : 'G';
+      }
+      if (digits.length === 3) {
+        const f = parseInt(digits[0], 10);
+        return f > 0 ? String(f) : 'G';
+      }
+      if (digits.length <= 2 && parseInt(digits, 10) === 0) return 'G';
+      return '';
+    };
+
+    const targets = rooms
+      .filter((r) => !String(r.floor || '').trim())
+      .map((r) => ({ room: r, inferred: infer(r.number) }))
+      .filter((item) => Boolean(item.inferred));
+
+    if (targets.length === 0) {
+      return { state: await buildFullAppState(sess), updatedCount: 0 };
+    }
+
+    const chunkSize = 150;
+    for (let i = 0; i < targets.length; i += chunkSize) {
+      const chunk = targets.slice(i, i + chunkSize);
+      const batch = writeBatch(db);
+      for (const item of chunk) {
+        const updated: RoomDoc = { ...item.room, floor: item.inferred };
+        batch.set(hotelSubDocRef(hotelId, 'rooms', updated.id), buildWritableRoomFields(updated));
+        batch.set(hotelSubDocRef(hotelId, 'public_rooms', updated.id), toPublicRoomPayload(updated));
+      }
+      await batch.commit();
+    }
+
+    return { state: await buildFullAppState(sess), updatedCount: targets.length };
+  },
+
+  async setRoomMaintenance(rowIndex: number, underMaintenance: boolean): Promise<AppStateResponse> {
+    const sess = requireAdminSession();
+    const hotelId = sess.hotelId;
+    const queueMaint = async (roomsList?: RoomData[], roomNumber?: string) =>
+      queueHotelMutation({
+        hotelId,
+        type: 'setRoomMaintenance',
+        label: underMaintenance ? 'وضع غرفة تحت الصيانة' : 'إخراج غرفة من الصيانة',
+        target: roomNumber ? `غرفة ${roomNumber}` : `غرفة #${rowIndex}`,
+        actorName: sess.name,
+        actorRole: sess.role,
+        rooms: roomsList,
+        payload: { rowIndex, underMaintenance, roomNumber: roomNumber || '' },
+      });
+
+    if (isBrowserOffline()) {
+      const cached = await loadProjectedAppState(hotelId);
+      const tgt = cached?.rooms.find((r) => r.rowIndex === rowIndex);
+      if (tgt && tgt.status === 'مشغولة' && underMaintenance) {
+        throw new Error('لا يمكن وضع غرفة مشغولة تحت الصيانة.');
+      }
+      return queueMaint(cached?.rooms, tgt?.number);
+    }
+
+    let rooms: RoomDoc[];
+    try {
+      rooms = await readRoomsDocs(hotelId);
+    } catch (err) {
+      if (shouldFallbackOffline(err)) {
+        const cached = await loadProjectedAppState(hotelId);
+        const tgt = cached?.rooms.find((r) => r.rowIndex === rowIndex);
+        return queueMaint(cached?.rooms, tgt?.number);
+      }
+      throw err;
+    }
     const target = rooms.find((r) => r.rowIndex === rowIndex);
     if (!target) throw new Error('تعذر العثور على الغرفة.');
     if (target.status === 'مشغولة' && underMaintenance) {
@@ -2089,6 +4052,9 @@ export const firestoreApi = {
       });
       await batch.commit();
     } catch (err) {
+      if (shouldFallbackOffline(err)) {
+        return queueMaint(rooms.map((r) => mapRoomDocToRoomData(r, r.images || [])), target.number);
+      }
       handleFirestoreError(err, OperationType.UPDATE, `hotels/${hotelId}/rooms/${updated.id}`);
     }
 
@@ -2098,7 +4064,36 @@ export const firestoreApi = {
   async deleteRoom(rowIndex: number): Promise<AppStateResponse> {
     const sess = requireAdminSession();
     const hotelId = sess.hotelId;
-    const rooms = await readRoomsDocs(hotelId);
+    const queueDelRoom = async (roomsList?: RoomData[], roomNumber?: string) =>
+      queueHotelMutation({
+        hotelId,
+        type: 'deleteRoom',
+        label: 'حذف غرفة',
+        target: roomNumber ? `غرفة ${roomNumber}` : `غرفة #${rowIndex}`,
+        actorName: sess.name,
+        actorRole: sess.role,
+        rooms: roomsList,
+        payload: { rowIndex, roomNumber: roomNumber || '' },
+      });
+
+    if (isBrowserOffline()) {
+      const cached = await loadProjectedAppState(hotelId);
+      const tgt = cached?.rooms.find((r) => r.rowIndex === rowIndex);
+      if (cached?.rooms.length && !tgt) throw new Error('تعذر العثور على الغرفة.');
+      return queueDelRoom(tgt ? [tgt] : undefined, tgt?.number);
+    }
+
+    let rooms: RoomDoc[];
+    try {
+      rooms = await readRoomsDocs(hotelId);
+    } catch (err) {
+      if (shouldFallbackOffline(err)) {
+        const cached = await loadProjectedAppState(hotelId);
+        const tgt = cached?.rooms.find((r) => r.rowIndex === rowIndex);
+        return queueDelRoom(tgt ? [tgt] : undefined, tgt?.number);
+      }
+      throw err;
+    }
     const target = rooms.find((r) => r.rowIndex === rowIndex);
     if (!target) throw new Error('تعذر العثور على الغرفة.');
 
@@ -2108,6 +4103,9 @@ export const firestoreApi = {
       batch.delete(hotelSubDocRef(hotelId, 'public_rooms', target.id));
       await batch.commit();
     } catch (err) {
+      if (shouldFallbackOffline(err)) {
+        return queueDelRoom([mapRoomDocToRoomData(target, target.images || [])], target.number);
+      }
       handleFirestoreError(err, OperationType.DELETE, `hotels/${hotelId}/rooms/${target.id}`);
     }
 
@@ -2117,7 +4115,39 @@ export const firestoreApi = {
   async setRoomCleaningDone(rowIndex: number): Promise<AppStateResponse> {
     const sess = requireHotelSession();
     const hotelId = sess.hotelId;
-    const rooms = await readRoomsDocs(hotelId);
+    const queueClean = async (roomsList?: RoomData[], roomNumber?: string) =>
+      queueHotelMutation({
+        hotelId,
+        type: 'setRoomCleaningDone',
+        label: 'إتمام تنظيف الغرفة',
+        target: roomNumber ? `غرفة ${roomNumber}` : `غرفة #${rowIndex}`,
+        actorName: sess.name,
+        actorRole: sess.role,
+        rooms: roomsList,
+        payload: { rowIndex, roomNumber: roomNumber || '' },
+      });
+
+    if (isBrowserOffline()) {
+      const cached = await loadProjectedAppState(hotelId);
+      const tgt = cached?.rooms.find((r) => r.rowIndex === rowIndex);
+      if (tgt) {
+        if (tgt.status === 'مشغولة') throw new Error('الغرفة مشغولة حالياً ولا يمكن تحويلها.');
+        if (tgt.status === 'تحت الصيانة') throw new Error('الغرفة محددة تحت الصيانة من قبل الإدارة.');
+      }
+      return queueClean(cached?.rooms, tgt?.number);
+    }
+
+    let rooms: RoomDoc[];
+    try {
+      rooms = await readRoomsDocs(hotelId);
+    } catch (err) {
+      if (shouldFallbackOffline(err)) {
+        const cached = await loadProjectedAppState(hotelId);
+        const tgt = cached?.rooms.find((r) => r.rowIndex === rowIndex);
+        return queueClean(cached?.rooms, tgt?.number);
+      }
+      throw err;
+    }
     const room = rooms.find((r) => r.rowIndex === rowIndex);
     if (!room) throw new Error('تعذر العثور على الغرفة.');
     const cur = String(room.status || 'متاحة').trim();
@@ -2137,6 +4167,9 @@ export const firestoreApi = {
       });
       await batch.commit();
     } catch (err) {
+      if (shouldFallbackOffline(err)) {
+        return queueClean(rooms.map((r) => mapRoomDocToRoomData(r, r.images || [])), room.number);
+      }
       handleFirestoreError(err, OperationType.UPDATE, `hotels/${hotelId}/rooms/${room.id}`);
     }
 
@@ -2147,25 +4180,10 @@ export const firestoreApi = {
     const sess = requireHotelSession();
     const hotelId = sess.hotelId;
     const rowIndex = Number(data.rowIndex);
-    const rooms = await readRoomsDocs(hotelId);
-    const room = rooms.find((r) => r.rowIndex === rowIndex);
-    if (!room) throw new Error('تعذر العثور على الغرفة.');
-
-    const curStatus = String(room.status || 'متاحة').trim();
-    if (curStatus === 'تحت الصيانة') {
-      throw new Error('الغرفة محددة تحت الصيانة من قبل الإدارة ولا يمكن تسكينها.');
-    }
-    if (curStatus === 'تحت التنظيف') {
-      throw new Error('الغرفة تحت التنظيف. يرجى تأكيد إتمام التنظيف وإتاحتها أولاً.');
-    }
-
     const actor = consumeActorTicket(sess, data.actorTicket as string | undefined);
     const timestamp = formatTimestamp();
     const actionLabel = data.isEdit ? 'تمديد' : 'تسجيل سكن';
     const modifierInfo = `${actor} (${actionLabel} في ${timestamp})`;
-    const combinedModifier = (
-      room.lastModifiedBy ? `${room.lastModifiedBy} ➔ ${modifierInfo}` : modifierInfo
-    ).slice(-500);
 
     const fromDate = cleanDate(data.fromDate);
     const toDate = cleanDate(data.toDate);
@@ -2188,9 +4206,8 @@ export const firestoreApi = {
       paidInput: cleanNum(data.paidAmount),
     });
 
-    const nextRoom: RoomDoc = {
-      ...room,
-      status: 'مشغولة',
+    const bookingPayload = {
+      rowIndex,
       fromDate,
       toDate,
       guestName: cleanText(data.guestName, 120),
@@ -2209,10 +4226,90 @@ export const firestoreApi = {
       remainingAmount: pricing.isGroup ? '' : String(pricing.remainingAmount),
       notes: cleanText(data.notes, 600),
       paymentMethod: cleanPayMethod(data.paymentMethod, 'نقدي'),
+      clearReservation: data.clearReservation === true,
+      isEdit: Boolean(data.isEdit),
+    };
+
+    const queueCheckin = async (roomsList?: RoomData[], targetRoom?: RoomData) => {
+      const combined = (
+        targetRoom?.lastModifiedBy ? `${targetRoom.lastModifiedBy} ➔ ${modifierInfo}` : modifierInfo
+      ).slice(-500);
+      return queueHotelMutation({
+        hotelId,
+        type: 'saveRoomBooking',
+        label: data.isEdit ? 'تمديد سكن' : 'تسجيل سكن',
+        target: targetRoom?.number ? `غرفة ${targetRoom.number}` : `غرفة #${rowIndex}`,
+        actorName: actor,
+        actorRole: sess.role,
+        rooms: targetRoom ? [targetRoom] : roomsList,
+        payload: { ...bookingPayload, lastModifiedBy: combined },
+      });
+    };
+
+    if (isBrowserOffline()) {
+      const cached = await loadProjectedAppState(hotelId);
+      const tgt = cached?.rooms.find((r) => r.rowIndex === rowIndex);
+      if (tgt) {
+        const curStatus = String(tgt.status || 'متاحة').trim();
+        if (curStatus === 'تحت الصيانة') {
+          throw new Error('الغرفة محددة تحت الصيانة من قبل الإدارة ولا يمكن تسكينها.');
+        }
+        if (curStatus === 'تحت التنظيف') {
+          throw new Error('الغرفة تحت التنظيف. يرجى تأكيد إتمام التنظيف وإتاحتها أولاً.');
+        }
+      }
+      return queueCheckin(cached?.rooms, tgt);
+    }
+
+    let rooms: RoomDoc[];
+    try {
+      rooms = await readRoomsDocs(hotelId);
+    } catch (err) {
+      if (shouldFallbackOffline(err)) {
+        const cached = await loadProjectedAppState(hotelId);
+        const tgt = cached?.rooms.find((r) => r.rowIndex === rowIndex);
+        return queueCheckin(cached?.rooms, tgt);
+      }
+      throw err;
+    }
+    const room = rooms.find((r) => r.rowIndex === rowIndex);
+    if (!room) throw new Error('تعذر العثور على الغرفة.');
+
+    const curStatus = String(room.status || 'متاحة').trim();
+    if (curStatus === 'تحت الصيانة') {
+      throw new Error('الغرفة محددة تحت الصيانة من قبل الإدارة ولا يمكن تسكينها.');
+    }
+    if (curStatus === 'تحت التنظيف') {
+      throw new Error('الغرفة تحت التنظيف. يرجى تأكيد إتمام التنظيف وإتاحتها أولاً.');
+    }
+
+    const combinedModifier = (
+      room.lastModifiedBy ? `${room.lastModifiedBy} ➔ ${modifierInfo}` : modifierInfo
+    ).slice(-500);
+
+    const nextRoom: RoomDoc = {
+      ...room,
+      status: 'مشغولة',
+      fromDate: bookingPayload.fromDate,
+      toDate: bookingPayload.toDate,
+      guestName: bookingPayload.guestName,
+      companyName: bookingPayload.companyName,
+      phone: bookingPayload.phone,
+      nights: bookingPayload.nights,
+      guestsCount: bookingPayload.guestsCount,
+      groupPersonPrice: bookingPayload.groupPersonPrice,
+      price: bookingPayload.price,
+      discountPercent: '',
+      discountAmount: bookingPayload.discountAmount,
+      totalAmount: bookingPayload.totalAmount,
+      paidAmount: bookingPayload.paidAmount,
+      remainingAmount: bookingPayload.remainingAmount,
+      notes: bookingPayload.notes,
+      paymentMethod: bookingPayload.paymentMethod,
       lastModifiedBy: combinedModifier,
     };
 
-    if (data.clearReservation === true) {
+    if (bookingPayload.clearReservation) {
       nextRoom.hasBooking = false;
       nextRoom.bookingStatus = '';
       nextRoom.bookingFrom = '';
@@ -2227,9 +4324,7 @@ export const firestoreApi = {
 
     try {
       const batch = writeBatch(db);
-      const { id: _id, rowIndex: _ri, number: _num, type: _tp, beds: _bd, images: _im, ownerUid: _ow, ...staffFields } =
-        buildWritableRoomFields(nextRoom);
-      batch.update(hotelSubDocRef(hotelId, 'rooms', room.id), staffFields);
+      batch.update(hotelSubDocRef(hotelId, 'rooms', room.id), buildStaffRoomUpdateFields(nextRoom));
       batch.update(hotelSubDocRef(hotelId, 'public_rooms', room.id), {
         status: 'مشغولة',
         isAvailable: false,
@@ -2238,6 +4333,7 @@ export const firestoreApi = {
       });
       await batch.commit();
     } catch (err) {
+      if (shouldFallbackOffline(err)) return queueCheckin(undefined, room);
       handleFirestoreError(err, OperationType.UPDATE, `hotels/${hotelId}/rooms/${room.id}`);
     }
 
@@ -2259,22 +4355,72 @@ export const firestoreApi = {
     const sess = requireHotelSession();
     const hotelId = sess.hotelId;
     const rowIndex = Number(data.rowIndex);
-    const rooms = await readRoomsDocs(hotelId);
+    const actor = consumeActorTicket(sess, data.actorTicket as string | undefined);
+    const bookingFrom = cleanDate(data.fromDate);
+    const bookingTo = cleanDate(data.toDate);
+    const bookingCustomer = cleanText(data.customerName, 120);
+    const bookingPhone = cleanPhone(data.phone);
+    const bookingPrice = String(cleanNum(data.pricePerNight));
+    const bookingPayment = cleanPayMethod(data.paymentMethod, 'FIB');
+    const bookingDeposit = String(cleanNum(data.depositAmount));
+    const bookingBy = cleanText(`${actor} (${formatTimestamp()})`, 200);
+
+    const queueRes = async (roomsList?: RoomData[], roomNumber?: string) =>
+      queueHotelMutation({
+        hotelId,
+        type: 'saveAdvanceReservation',
+        label: 'حجز مسبق',
+        target: roomNumber ? `غرفة ${roomNumber}` : `غرفة #${rowIndex}`,
+        actorName: actor,
+        actorRole: sess.role,
+        rooms: roomsList,
+        payload: {
+          rowIndex,
+          bookingFrom,
+          bookingTo,
+          bookingCustomer,
+          bookingPhone,
+          bookingPrice,
+          bookingPayment,
+          bookingDeposit,
+          bookingBy,
+        },
+      });
+
+    if (isBrowserOffline()) {
+      const cached = await loadProjectedAppState(hotelId);
+      const tgt = cached?.rooms.find((r) => r.rowIndex === rowIndex);
+      if (tgt?.status === 'تحت الصيانة') {
+        throw new Error('الغرفة محددة تحت الصيانة ولا يمكن حجزها.');
+      }
+      return queueRes(cached?.rooms, tgt?.number);
+    }
+
+    let rooms: RoomDoc[];
+    try {
+      rooms = await readRoomsDocs(hotelId);
+    } catch (err) {
+      if (shouldFallbackOffline(err)) {
+        const cached = await loadProjectedAppState(hotelId);
+        const tgt = cached?.rooms.find((r) => r.rowIndex === rowIndex);
+        return queueRes(cached?.rooms, tgt?.number);
+      }
+      throw err;
+    }
     const room = rooms.find((r) => r.rowIndex === rowIndex);
     if (!room) throw new Error('تعذر العثور على الغرفة.');
 
-    const actor = consumeActorTicket(sess, data.actorTicket as string | undefined);
     const resFields = {
       hasBooking: true,
       bookingStatus: 'محجوزة',
-      bookingFrom: cleanDate(data.fromDate),
-      bookingTo: cleanDate(data.toDate),
-      bookingCustomer: cleanText(data.customerName, 120),
-      bookingPhone: cleanPhone(data.phone),
-      bookingPrice: String(cleanNum(data.pricePerNight)),
-      bookingBy: cleanText(`${actor} (${formatTimestamp()})`, 200),
-      bookingPayment: cleanPayMethod(data.paymentMethod, 'FIB'),
-      bookingDeposit: String(cleanNum(data.depositAmount)),
+      bookingFrom,
+      bookingTo,
+      bookingCustomer,
+      bookingPhone,
+      bookingPrice,
+      bookingBy,
+      bookingPayment,
+      bookingDeposit,
       updatedAt: serverTimestamp(),
     };
 
@@ -2287,6 +4433,9 @@ export const firestoreApi = {
       });
       await batch.commit();
     } catch (err) {
+      if (shouldFallbackOffline(err)) {
+        return queueRes(rooms.map((r) => mapRoomDocToRoomData(r, r.images || [])), room.number);
+      }
       handleFirestoreError(err, OperationType.UPDATE, `hotels/${hotelId}/rooms/${room.id}`);
     }
 
@@ -2307,7 +4456,35 @@ export const firestoreApi = {
   async cancelAdvanceReservation(rowIndex: number): Promise<AppStateResponse> {
     const sess = requireHotelSession();
     const hotelId = sess.hotelId;
-    const rooms = await readRoomsDocs(hotelId);
+    const queueCancel = async (roomsList?: RoomData[], roomNumber?: string) =>
+      queueHotelMutation({
+        hotelId,
+        type: 'cancelAdvanceReservation',
+        label: 'إلغاء حجز مسبق',
+        target: roomNumber ? `غرفة ${roomNumber}` : `غرفة #${rowIndex}`,
+        actorName: sess.name,
+        actorRole: sess.role,
+        rooms: roomsList,
+        payload: { rowIndex, roomNumber: roomNumber || '' },
+      });
+
+    if (isBrowserOffline()) {
+      const cached = await loadProjectedAppState(hotelId);
+      const tgt = cached?.rooms.find((r) => r.rowIndex === rowIndex);
+      return queueCancel(cached?.rooms, tgt?.number);
+    }
+
+    let rooms: RoomDoc[];
+    try {
+      rooms = await readRoomsDocs(hotelId);
+    } catch (err) {
+      if (shouldFallbackOffline(err)) {
+        const cached = await loadProjectedAppState(hotelId);
+        const tgt = cached?.rooms.find((r) => r.rowIndex === rowIndex);
+        return queueCancel(cached?.rooms, tgt?.number);
+      }
+      throw err;
+    }
     const room = rooms.find((r) => r.rowIndex === rowIndex);
     if (!room) throw new Error('تعذر العثور على الغرفة.');
 
@@ -2332,6 +4509,9 @@ export const firestoreApi = {
       });
       await batch.commit();
     } catch (err) {
+      if (shouldFallbackOffline(err)) {
+        return queueCancel(rooms.map((r) => mapRoomDocToRoomData(r, r.images || [])), room.number);
+      }
       handleFirestoreError(err, OperationType.UPDATE, `hotels/${hotelId}/rooms/${room.id}`);
     }
 
@@ -2356,7 +4536,46 @@ export const firestoreApi = {
       throw new Error('يرجى اختيار غرفة مصدر وغرفة وجهة مختلفتين.');
     }
 
-    const rooms = await readRoomsDocs(hotelId);
+    const queueTransferRes = async (srcRoom?: RoomData, dstRoom?: RoomData) =>
+      queueHotelMutation({
+        hotelId,
+        type: 'transferRoomReservation',
+        label: 'نقل حجز',
+        target:
+          srcRoom && dstRoom
+            ? `غرفة ${srcRoom.number} ➔ ${dstRoom.number}`
+            : `غرفة #${fromRowIndex} ➔ #${toRowIndex}`,
+        actorName: sess.name,
+        actorRole: sess.role,
+        rooms: [srcRoom, dstRoom].filter((x): x is RoomData => Boolean(x)),
+        payload: { fromRowIndex, toRowIndex },
+      });
+
+    if (isBrowserOffline()) {
+      const cached = await loadProjectedAppState(hotelId);
+      const src = cached?.rooms.find((r) => r.rowIndex === fromRowIndex);
+      const dst = cached?.rooms.find((r) => r.rowIndex === toRowIndex);
+      if (src && !src.hasBooking) throw new Error('لا يوجد حجز مثبت في الغرفة المصدر.');
+      if (dst && dst.hasBooking) throw new Error('الغرفة الوجهة تحتوي على حجز مسبق.');
+      if (dst && dst.status === 'تحت الصيانة') {
+        throw new Error(`الغرفة الوجهة (${dst.number}) تحت الصيانة حالياً.`);
+      }
+      return queueTransferRes(src, dst);
+    }
+
+    let rooms: RoomDoc[];
+    try {
+      rooms = await readRoomsDocs(hotelId);
+    } catch (err) {
+      if (shouldFallbackOffline(err)) {
+        const cached = await loadProjectedAppState(hotelId);
+        return queueTransferRes(
+          cached?.rooms.find((r) => r.rowIndex === fromRowIndex),
+          cached?.rooms.find((r) => r.rowIndex === toRowIndex)
+        );
+      }
+      throw err;
+    }
     const src = rooms.find((r) => r.rowIndex === fromRowIndex);
     const dst = rooms.find((r) => r.rowIndex === toRowIndex);
     if (!src || !dst) throw new Error('تعذر العثور على الغرف المختارة.');
@@ -2366,46 +4585,73 @@ export const firestoreApi = {
       throw new Error(`الغرفة الوجهة (${dst.number}) تحت الصيانة حالياً.`);
     }
 
+    let movedCustomer = '';
     try {
-      const batch = writeBatch(db);
-      batch.update(hotelSubDocRef(hotelId, 'rooms', dst.id), {
-        hasBooking: true,
-        bookingStatus: 'محجوزة',
-        bookingFrom: src.bookingFrom,
-        bookingTo: src.bookingTo,
-        bookingCustomer: src.bookingCustomer,
-        bookingPhone: src.bookingPhone,
-        bookingPrice: src.bookingPrice,
-        bookingDeposit: src.bookingDeposit,
-        bookingPayment: src.bookingPayment,
-        bookingBy: cleanText(
-          `${sess.name} (نقل حجز من ${src.number} إلى ${dst.number} - ${formatTimestamp()})`,
-          200
-        ),
-        updatedAt: serverTimestamp(),
+      await runTransaction(db, async (tx) => {
+        const [srcSnap, dstSnap] = await Promise.all([
+          tx.get(hotelSubDocRef(hotelId, 'rooms', src.id)),
+          tx.get(hotelSubDocRef(hotelId, 'rooms', dst.id)),
+        ]);
+        if (!srcSnap.exists() || !dstSnap.exists()) {
+          throw new Error('تعذر العثور على الغرف المختارة.');
+        }
+        const freshSrc = srcSnap.data() as RoomDoc;
+        const freshDst = dstSnap.data() as RoomDoc;
+        if (!freshSrc.hasBooking) throw new Error('لا يوجد حجز مثبت في الغرفة المصدر.');
+        if (freshDst.hasBooking) throw new Error('الغرفة الوجهة تحتوي على حجز مسبق.');
+        if (freshDst.status === 'تحت الصيانة') {
+          throw new Error(`الغرفة الوجهة (${freshDst.number}) تحت الصيانة حالياً.`);
+        }
+        movedCustomer = freshSrc.bookingCustomer || '-';
+
+        tx.update(hotelSubDocRef(hotelId, 'rooms', freshDst.id), {
+          hasBooking: true,
+          bookingStatus: 'محجوزة',
+          bookingFrom: freshSrc.bookingFrom,
+          bookingTo: freshSrc.bookingTo,
+          bookingCustomer: freshSrc.bookingCustomer,
+          bookingPhone: freshSrc.bookingPhone,
+          bookingPrice: freshSrc.bookingPrice,
+          bookingDeposit: freshSrc.bookingDeposit,
+          bookingPayment: freshSrc.bookingPayment,
+          bookingBy: cleanText(
+            `${sess.name} (نقل حجز من ${freshSrc.number} إلى ${freshDst.number} - ${formatTimestamp()})`,
+            200
+          ),
+          updatedAt: serverTimestamp(),
+        });
+        tx.update(hotelSubDocRef(hotelId, 'public_rooms', freshDst.id), {
+          hasBooking: true,
+          updatedAt: serverTimestamp(),
+        });
+        tx.update(hotelSubDocRef(hotelId, 'rooms', freshSrc.id), {
+          hasBooking: false,
+          bookingStatus: '',
+          bookingFrom: '',
+          bookingTo: '',
+          bookingCustomer: '',
+          bookingPhone: '',
+          bookingPrice: '',
+          bookingDeposit: '',
+          bookingBy: '',
+          updatedAt: serverTimestamp(),
+        });
+        tx.update(hotelSubDocRef(hotelId, 'public_rooms', freshSrc.id), {
+          hasBooking: false,
+          updatedAt: serverTimestamp(),
+        });
       });
-      batch.update(hotelSubDocRef(hotelId, 'public_rooms', dst.id), {
-        hasBooking: true,
-        updatedAt: serverTimestamp(),
-      });
-      batch.update(hotelSubDocRef(hotelId, 'rooms', src.id), {
-        hasBooking: false,
-        bookingStatus: '',
-        bookingFrom: '',
-        bookingTo: '',
-        bookingCustomer: '',
-        bookingPhone: '',
-        bookingPrice: '',
-        bookingDeposit: '',
-        bookingBy: '',
-        updatedAt: serverTimestamp(),
-      });
-      batch.update(hotelSubDocRef(hotelId, 'public_rooms', src.id), {
-        hasBooking: false,
-        updatedAt: serverTimestamp(),
-      });
-      await batch.commit();
     } catch (err) {
+      if (shouldFallbackOffline(err)) return queueTransferRes(src, dst);
+      if (
+        err instanceof Error &&
+        (err.message.includes('تعذر العثور') ||
+          err.message.includes('لا يوجد حجز') ||
+          err.message.includes('تحتوي على حجز') ||
+          err.message.includes('تحت الصيانة'))
+      ) {
+        throw err;
+      }
       handleFirestoreError(err, OperationType.UPDATE, `hotels/${hotelId}/rooms`);
     }
 
@@ -2415,7 +4661,7 @@ export const firestoreApi = {
       actorName: sess.name,
       actorRole: sess.role,
       target: `غرفة ${src.number} ➔ ${dst.number}`,
-      details: `نقل حجز العميل (${src.bookingCustomer || '-'}) من غرفة ${src.number} إلى ${dst.number}`,
+      details: `نقل حجز العميل (${movedCustomer}) من غرفة ${src.number} إلى ${dst.number}`,
       hotelId,
       ownerUid: src.ownerUid,
     });
@@ -2426,114 +4672,222 @@ export const firestoreApi = {
   async settleAndCheckoutRoom(payload: {
     rowIndex: number;
     totalAmount: number;
+    latePenalty?: number;
+    fines?: number;
     paymentMethod: string;
     actorTicket?: string;
   }): Promise<AppStateResponse> {
     const sess = requireHotelSession();
     const hotelId = sess.hotelId;
-    const rooms = await readRoomsDocs(hotelId);
-    const room = rooms.find((r) => r.rowIndex === payload.rowIndex);
-    if (!room) throw new Error('تعذر العثور على الغرفة.');
-
     const actor = consumeActorTicket(sess, payload.actorTicket);
-    const company = String(room.companyName || '').trim();
-    const calcNights = calcNightsBetweenDates(room.fromDate, room.toDate);
-    const nightsNum = calcNights > 0 ? calcNights : Math.max(0, Math.round(Number(room.nights) || 0));
-    const guestsNum = Math.max(1, Math.round(Number(room.guestsCount) || 1));
-
-    const pricing = computeStayPricing({
-      companyName: company,
-      nights: nightsNum,
-      guestsCount: guestsNum,
-      personPrice: cleanNum(room.groupPersonPrice),
-      baseNightlyPrice: cleanNum(room.price),
-      discountType: cleanNum(room.discountAmount) > 0 ? 'amount' : 'percent',
-      discountInput:
-        cleanNum(room.discountAmount) > 0
-          ? cleanNum(room.discountAmount)
-          : cleanNum(room.discountPercent),
-      paidInput: cleanNum(room.paidAmount),
-    });
-
-    const storedTotal = cleanNum(room.totalAmount);
-    const computedTotal = company
-      ? pricing.finalTotal > 0
-        ? pricing.finalTotal
-        : storedTotal
-      : payload.totalAmount > 0
-        ? Math.round(payload.totalAmount)
-        : pricing.finalTotal > 0
-          ? pricing.finalTotal
-          : storedTotal;
-
     const payMethod = cleanPayMethod(payload.paymentMethod, 'نقدي');
-    const discNote =
-      !company && pricing.discountAmount > 0
-        ? ` (بعد خصم ${pricing.discountAmount.toLocaleString()} دينار)`
-        : '';
-
-    const checkedOutBy = cleanText(`${actor} (${formatTimestamp()})`, 200);
     const archiveId = generateSafeId('arc');
-    const archiveDocPayload = {
-      id: archiveId,
-      roomNumber: cleanText(room.number, 30),
-      roomType: cleanText(room.type, 40),
-      beds: cleanText(room.beds, 20),
-      fromDate: cleanDate(room.fromDate),
-      toDate: cleanDate(room.toDate),
-      guestName: cleanText(room.guestName, 120),
-      companyName: cleanText(company, 120),
-      phone: cleanPhone(room.phone),
-      nights: Math.max(0, Math.round(nightsNum)),
-      guestsCount: Math.max(1, Math.round(guestsNum)),
-      groupPersonPrice: company && pricing.personPrice > 0 ? pricing.personPrice : 0,
-      price: pricing.nightlyRate > 0 ? pricing.nightlyRate : 0,
-      discountPercent: 0,
-      discountAmount: !company && pricing.discountAmount > 0 ? pricing.discountAmount : 0,
-      totalAmount: computedTotal,
-      paidAmount: computedTotal,
-      remainingAmount: 0,
-      paymentMethod: company ? 'كروب / شركة' : payMethod,
-      notes: cleanText(
-        `${room.notes} ${
-          company
-            ? `[إخلاء نزيل كروب/شركة: ${company}]`
-            : `[تمت تصفية الحساب والإخلاء - الدفع: ${payMethod}${discNote}]`
-        }`,
-        700
-      ),
-      lastModifiedBy: cleanText(room.lastModifiedBy, 500),
-      checkedOutBy,
-      totalDisplay: company && computedTotal <= 0 ? 'حساب شركة' : String(computedTotal),
-      checkoutDay: extractCheckoutDay(checkedOutBy, room.toDate),
-      ownerUid: room.ownerUid,
-      createdAt: serverTimestamp(),
+    const safeLatePenalty = clampArchiveMoney(Math.max(0, Math.round(Number(payload.latePenalty) || 0)));
+    const safeFines = clampArchiveMoney(Math.max(0, Math.round(Number(payload.fines) || 0)));
+    const penaltyParts: string[] = [];
+    if (safeLatePenalty > 0) penaltyParts.push(`غرامة تأخيرية: ${safeLatePenalty.toLocaleString()}`);
+    if (safeFines > 0) penaltyParts.push(`غرامات: ${safeFines.toLocaleString()}`);
+    const penaltyNote = penaltyParts.length > 0 ? ` [${penaltyParts.join(' | ')}]` : '';
+
+    const queueCheckout = async (tgtRoom?: RoomData) => {
+      if (tgtRoom) {
+        const company = String(tgtRoom.companyName || '').trim();
+        const calcNights = calcNightsBetweenDates(tgtRoom.fromDate, tgtRoom.toDate);
+        const nightsNum = calcNights > 0 ? calcNights : Math.max(0, Math.round(Number(tgtRoom.nights) || 0));
+        const guestsNum = Math.max(1, Math.round(Number(tgtRoom.guestsCount) || 1));
+        const baseTotal = Math.max(0, Math.round(Number(payload.totalAmount) || cleanNum(tgtRoom.totalAmount)));
+        const safeTotal = clampArchiveMoney(baseTotal + safeLatePenalty + safeFines);
+        const checkedOutBy = cleanText(`${actor} (${formatTimestamp()})`, 200);
+        const localArc: ArchiveDoc = {
+          id: archiveId,
+          roomNumber: cleanText(tgtRoom.number, 30),
+          roomType: cleanText(tgtRoom.type, 40),
+          beds: cleanText(tgtRoom.beds, 20),
+          fromDate: cleanDate(tgtRoom.fromDate),
+          toDate: cleanDate(tgtRoom.toDate),
+          guestName: cleanText(tgtRoom.guestName, 120),
+          companyName: cleanText(company, 120),
+          phone: cleanPhone(tgtRoom.phone),
+          nights: clampArchiveInt(nightsNum, 0, 3650),
+          guestsCount: clampArchiveInt(guestsNum, 1, 100),
+          groupPersonPrice: company ? clampArchiveMoney(cleanNum(tgtRoom.groupPersonPrice)) : 0,
+          price: clampArchiveMoney(cleanNum(tgtRoom.price)),
+          discountPercent: 0,
+          discountAmount: !company ? clampArchiveMoney(cleanNum(tgtRoom.discountAmount)) : 0,
+          totalAmount: safeTotal,
+          paidAmount: safeTotal,
+          remainingAmount: 0,
+          latePenalty: safeLatePenalty,
+          fines: safeFines,
+          paymentMethod: company ? 'كروب / شركة' : payMethod,
+          notes: cleanText(`${tgtRoom.notes}${penaltyNote} [إخلاء متزامن من العمل دون إنترنت]`, 700),
+          lastModifiedBy: cleanText(tgtRoom.lastModifiedBy, 500),
+          checkedOutBy,
+          totalDisplay: company && safeTotal <= 0 ? 'حساب شركة' : String(safeTotal),
+          checkoutDay: extractCheckoutDay(checkedOutBy, tgtRoom.toDate),
+          ownerUid: auth.currentUser?.uid || '',
+        };
+        const existingArc = (await loadArchiveSnapshot<ArchiveDoc>(hotelId)) || [];
+        if (!existingArc.some((a) => a.id === archiveId)) {
+          await saveArchiveSnapshot(hotelId, [...existingArc, localArc]);
+        }
+        invalidateArchiveCache();
+      }
+      return queueHotelMutation({
+        hotelId,
+        type: 'settleAndCheckoutRoom',
+        label: 'إخلاء وتصفية حساب',
+        target: tgtRoom?.number ? `غرفة ${tgtRoom.number}` : `غرفة #${payload.rowIndex}`,
+        actorName: actor,
+        actorRole: sess.role,
+        idempotencyKey: archiveId,
+        rooms: tgtRoom ? [tgtRoom] : undefined,
+        payload: {
+          rowIndex: payload.rowIndex,
+          roomNumber: tgtRoom?.number || '',
+          archiveId,
+          totalAmount: Math.max(0, Math.round(Number(payload.totalAmount) || 0)),
+          latePenalty: safeLatePenalty,
+          fines: safeFines,
+          paymentMethod: payMethod,
+        },
+      });
     };
 
-    const cleanedRoom = emptyCleaningRoomFields(room);
-    const {
-      id: _id,
-      rowIndex: _ri,
-      number: _num,
-      type: _tp,
-      beds: _bd,
-      images: _im,
-      ownerUid: _ow,
-      ...staffResetFields
-    } = buildWritableRoomFields(cleanedRoom);
+    if (isBrowserOffline()) {
+      const cached = await loadProjectedAppState(hotelId);
+      const tgt = cached?.rooms.find((r) => r.rowIndex === payload.rowIndex);
+      if (tgt && tgt.status !== 'مشغولة') {
+        throw new Error(`الغرفة (${tgt.number}) ليست مشغولة حالياً ولا يمكن إخلاؤها.`);
+      }
+      return queueCheckout(tgt);
+    }
+
+    let rooms: RoomDoc[];
+    try {
+      rooms = await readRoomsDocs(hotelId);
+    } catch (err) {
+      if (shouldFallbackOffline(err)) {
+        const cached = await loadProjectedAppState(hotelId);
+        return queueCheckout(cached?.rooms.find((r) => r.rowIndex === payload.rowIndex));
+      }
+      throw err;
+    }
+    const room = rooms.find((r) => r.rowIndex === payload.rowIndex);
+    if (!room) throw new Error('تعذر العثور على الغرفة.');
+    if (room.status !== 'مشغولة') {
+      throw new Error(`الغرفة (${room.number}) ليست مشغولة حالياً ولا يمكن إخلاؤها.`);
+    }
+
+    let settledCompany = '';
+    let settledGuest = '';
+    let settledTotal = 0;
 
     try {
-      const batch = writeBatch(db);
-      batch.set(hotelSubDocRef(hotelId, 'archive', archiveId), archiveDocPayload);
-      batch.update(hotelSubDocRef(hotelId, 'rooms', room.id), staffResetFields);
-      batch.update(hotelSubDocRef(hotelId, 'public_rooms', room.id), {
-        status: 'تحت التنظيف',
-        isAvailable: false,
-        updatedAt: serverTimestamp(),
+      await runTransaction(db, async (tx) => {
+        const roomSnap = await tx.get(hotelSubDocRef(hotelId, 'rooms', room.id));
+        if (!roomSnap.exists()) throw new Error('تعذر العثور على الغرفة.');
+        const freshRoom = roomSnap.data() as RoomDoc;
+        if (freshRoom.status !== 'مشغولة') {
+          throw new Error(`تم إخلاء الغرفة (${freshRoom.number}) مسبقاً أو ليست مشغولة حالياً.`);
+        }
+
+        const company = String(freshRoom.companyName || '').trim();
+        const calcNights = calcNightsBetweenDates(freshRoom.fromDate, freshRoom.toDate);
+        const nightsNum =
+          calcNights > 0 ? calcNights : Math.max(0, Math.round(Number(freshRoom.nights) || 0));
+        const guestsNum = Math.max(1, Math.round(Number(freshRoom.guestsCount) || 1));
+
+        const pricing = computeStayPricing({
+          companyName: company,
+          nights: nightsNum,
+          guestsCount: guestsNum,
+          personPrice: cleanNum(freshRoom.groupPersonPrice),
+          baseNightlyPrice: cleanNum(freshRoom.price),
+          discountType: cleanNum(freshRoom.discountAmount) > 0 ? 'amount' : 'percent',
+          discountInput:
+            cleanNum(freshRoom.discountAmount) > 0
+              ? cleanNum(freshRoom.discountAmount)
+              : cleanNum(freshRoom.discountPercent),
+          paidInput: cleanNum(freshRoom.paidAmount),
+        });
+
+        const storedTotal = cleanNum(freshRoom.totalAmount);
+        const baseComputedTotal = company
+          ? pricing.finalTotal > 0
+            ? pricing.finalTotal
+            : storedTotal
+          : payload.totalAmount > 0
+            ? Math.round(payload.totalAmount)
+            : pricing.finalTotal > 0
+              ? pricing.finalTotal
+              : storedTotal;
+        const computedTotal = baseComputedTotal + safeLatePenalty + safeFines;
+
+        const discNote =
+          !company && pricing.discountAmount > 0
+            ? ` (بعد خصم ${pricing.discountAmount.toLocaleString()} دينار)`
+            : '';
+
+        const safeComputedTotal = clampArchiveMoney(computedTotal);
+        const checkedOutBy = cleanText(`${actor} (${formatTimestamp()})`, 200);
+        const archiveDocPayload = {
+          id: archiveId,
+          roomNumber: cleanText(freshRoom.number, 30),
+          roomType: cleanText(freshRoom.type, 40),
+          beds: cleanText(freshRoom.beds, 20),
+          fromDate: cleanDate(freshRoom.fromDate),
+          toDate: cleanDate(freshRoom.toDate),
+          guestName: cleanText(freshRoom.guestName, 120),
+          companyName: cleanText(company, 120),
+          phone: cleanPhone(freshRoom.phone),
+          nights: clampArchiveInt(nightsNum, 0, 3650),
+          guestsCount: clampArchiveInt(guestsNum, 1, 100),
+          groupPersonPrice: company && pricing.personPrice > 0 ? clampArchiveMoney(pricing.personPrice) : 0,
+          price: pricing.nightlyRate > 0 ? clampArchiveMoney(pricing.nightlyRate) : 0,
+          discountPercent: 0,
+          discountAmount: !company && pricing.discountAmount > 0 ? clampArchiveMoney(pricing.discountAmount) : 0,
+          totalAmount: safeComputedTotal,
+          paidAmount: safeComputedTotal,
+          remainingAmount: 0,
+          latePenalty: safeLatePenalty,
+          fines: safeFines,
+          paymentMethod: company ? 'كروب / شركة' : payMethod,
+          notes: cleanText(
+            `${freshRoom.notes}${penaltyNote} ${
+              company
+                ? `[إخلاء نزيل كروب/شركة: ${company}]`
+                : `[تمت تصفية الحساب والإخلاء - الدفع: ${payMethod}${discNote}]`
+            }`,
+            700
+          ),
+          lastModifiedBy: cleanText(freshRoom.lastModifiedBy, 500),
+          checkedOutBy,
+          totalDisplay: company && safeComputedTotal <= 0 ? 'حساب شركة' : String(safeComputedTotal),
+          checkoutDay: extractCheckoutDay(checkedOutBy, freshRoom.toDate),
+          ownerUid: freshRoom.ownerUid,
+          createdAt: serverTimestamp(),
+        };
+
+        settledCompany = company;
+        settledGuest = freshRoom.guestName || '-';
+        settledTotal = safeComputedTotal;
+
+        const cleanedRoom = emptyCleaningRoomFields(freshRoom);
+        tx.set(hotelSubDocRef(hotelId, 'archive', archiveId), archiveDocPayload);
+        tx.update(hotelSubDocRef(hotelId, 'rooms', freshRoom.id), buildStaffRoomUpdateFields(cleanedRoom));
+        tx.update(hotelSubDocRef(hotelId, 'public_rooms', freshRoom.id), {
+          status: 'تحت التنظيف',
+          isAvailable: false,
+          updatedAt: serverTimestamp(),
+        });
       });
-      await batch.commit();
       invalidateArchiveCache();
     } catch (err) {
+      if (shouldFallbackOffline(err)) return queueCheckout(room);
+      if (err instanceof Error && (err.message.includes('تم إخلاء الغرفة') || err.message.includes('تعذر العثور'))) {
+        throw err;
+      }
       handleFirestoreError(err, OperationType.WRITE, `hotels/${hotelId}/archive/${archiveId}`);
     }
 
@@ -2543,7 +4897,7 @@ export const firestoreApi = {
       actorName: actor,
       actorRole: sess.role,
       target: `غرفة ${room.number}`,
-      details: `النزيل: ${room.guestName || '-'}${company ? ` (${company})` : ''} | المبلغ: ${computedTotal.toLocaleString()} | ${company ? 'كروب / شركة' : payMethod}`,
+      details: `النزيل: ${settledGuest}${settledCompany ? ` (${settledCompany})` : ''} | المبلغ: ${settledTotal.toLocaleString()}${penaltyNote} | ${settledCompany ? 'كروب / شركة' : payMethod}`,
       hotelId,
       ownerUid: room.ownerUid,
     });
@@ -2558,80 +4912,133 @@ export const firestoreApi = {
       throw new Error('يرجى اختيار غرفة مصدر وغرفة وجهة مختلفتين.');
     }
 
-    const rooms = await readRoomsDocs(hotelId);
+    const queueTransferGuest = async (srcRoom?: RoomData, dstRoom?: RoomData) =>
+      queueHotelMutation({
+        hotelId,
+        type: 'transferOccupiedGuest',
+        label: 'نقل نزيل',
+        target:
+          srcRoom && dstRoom
+            ? `غرفة ${srcRoom.number} ➔ ${dstRoom.number}`
+            : `غرفة #${fromRowIndex} ➔ #${toRowIndex}`,
+        actorName: sess.name,
+        actorRole: sess.role,
+        rooms: [srcRoom, dstRoom].filter((x): x is RoomData => Boolean(x)),
+        payload: { fromRowIndex, toRowIndex },
+      });
+
+    if (isBrowserOffline()) {
+      const cached = await loadProjectedAppState(hotelId);
+      const src = cached?.rooms.find((r) => r.rowIndex === fromRowIndex);
+      const dst = cached?.rooms.find((r) => r.rowIndex === toRowIndex);
+      if (src && src.status !== 'مشغولة') {
+        throw new Error(`الغرفة المصدر (${src.number}) ليست مشغولة حالياً.`);
+      }
+      if (dst && dst.status !== 'متاحة') {
+        throw new Error(`الغرفة الوجهة (${dst.number}) ليست متاحة حالياً (${dst.status}).`);
+      }
+      return queueTransferGuest(src, dst);
+    }
+
+    let rooms: RoomDoc[];
+    try {
+      rooms = await readRoomsDocs(hotelId);
+    } catch (err) {
+      if (shouldFallbackOffline(err)) {
+        const cached = await loadProjectedAppState(hotelId);
+        return queueTransferGuest(
+          cached?.rooms.find((r) => r.rowIndex === fromRowIndex),
+          cached?.rooms.find((r) => r.rowIndex === toRowIndex)
+        );
+      }
+      throw err;
+    }
     const src = rooms.find((r) => r.rowIndex === fromRowIndex);
     const dst = rooms.find((r) => r.rowIndex === toRowIndex);
     if (!src || !dst) throw new Error('تعذر العثور على الغرف المختارة.');
-    if (src.status !== 'مشغولة') throw new Error(`الغرفة المصدر (${src.number}) ليست مشغولة حالياً.`);
-    if (dst.status !== 'متاحة') {
-      throw new Error(`الغرفة الوجهة (${dst.number}) ليست متاحة حالياً (${dst.status}).`);
-    }
 
-    const log = `${sess.name} (نقل نزيل من غرفة ${src.number} إلى غرفة ${dst.number} في ${formatTimestamp()})`;
-    const prevHist = (src.lastModifiedBy ? `${src.lastModifiedBy} ➔ ${log}` : log).slice(-500);
-
-    const dstUpdated: RoomDoc = {
-      ...dst,
-      status: 'مشغولة',
-      fromDate: src.fromDate,
-      toDate: src.toDate,
-      guestName: src.guestName,
-      companyName: src.companyName,
-      phone: src.phone,
-      nights: src.nights,
-      guestsCount: src.guestsCount,
-      groupPersonPrice: src.groupPersonPrice || '',
-      price: src.price,
-      discountPercent: src.discountPercent || '',
-      discountAmount: src.discountAmount || '',
-      totalAmount: src.totalAmount || '',
-      paidAmount: src.paidAmount,
-      remainingAmount: src.remainingAmount,
-      notes: src.notes,
-      paymentMethod: src.paymentMethod,
-      lastModifiedBy: prevHist,
-    };
-
-    const srcCleared = emptyCleaningRoomFields(src);
-    const {
-      id: _id1,
-      rowIndex: _ri1,
-      number: _n1,
-      type: _t1,
-      beds: _b1,
-      images: _i1,
-      ownerUid: _o1,
-      ...dstStaff
-    } = buildWritableRoomFields(dstUpdated);
-    const {
-      id: _id2,
-      rowIndex: _ri2,
-      number: _n2,
-      type: _t2,
-      beds: _b2,
-      images: _i2,
-      ownerUid: _o2,
-      ...srcStaff
-    } = buildWritableRoomFields(srcCleared);
-
+    let movedGuest = '';
     try {
-      const batch = writeBatch(db);
-      batch.update(hotelSubDocRef(hotelId, 'rooms', dst.id), dstStaff);
-      batch.update(hotelSubDocRef(hotelId, 'public_rooms', dst.id), {
-        status: 'مشغولة',
-        isAvailable: false,
-        updatedAt: serverTimestamp(),
+      await runTransaction(db, async (tx) => {
+        const [srcSnap, dstSnap] = await Promise.all([
+          tx.get(hotelSubDocRef(hotelId, 'rooms', src.id)),
+          tx.get(hotelSubDocRef(hotelId, 'rooms', dst.id)),
+        ]);
+        if (!srcSnap.exists() || !dstSnap.exists()) {
+          throw new Error('تعذر العثور على الغرف المختارة.');
+        }
+        const freshSrc = srcSnap.data() as RoomDoc;
+        const freshDst = dstSnap.data() as RoomDoc;
+        if (freshSrc.status !== 'مشغولة') {
+          throw new Error(`الغرفة المصدر (${freshSrc.number}) ليست مشغولة حالياً.`);
+        }
+        if (freshDst.status !== 'متاحة') {
+          throw new Error(`الغرفة الوجهة (${freshDst.number}) ليست متاحة حالياً (${freshDst.status}).`);
+        }
+
+        const log = `${sess.name} (نقل نزيل من غرفة ${freshSrc.number} إلى غرفة ${freshDst.number} في ${formatTimestamp()})`;
+        const prevHist = (freshSrc.lastModifiedBy ? `${freshSrc.lastModifiedBy} ➔ ${log}` : log).slice(-500);
+        movedGuest = freshSrc.guestName || '-';
+
+        const dstUpdated: RoomDoc = {
+          ...freshDst,
+          status: 'مشغولة',
+          fromDate: freshSrc.fromDate,
+          toDate: freshSrc.toDate,
+          guestName: freshSrc.guestName,
+          companyName: freshSrc.companyName,
+          phone: freshSrc.phone,
+          nights: freshSrc.nights,
+          guestsCount: freshSrc.guestsCount,
+          groupPersonPrice: freshSrc.groupPersonPrice || '',
+          price: freshSrc.price,
+          discountPercent: freshSrc.discountPercent || '',
+          discountAmount: freshSrc.discountAmount || '',
+          totalAmount: freshSrc.totalAmount || '',
+          paidAmount: freshSrc.paidAmount,
+          remainingAmount: freshSrc.remainingAmount,
+          notes: freshSrc.notes,
+          paymentMethod: freshSrc.paymentMethod,
+          lastModifiedBy: prevHist,
+        };
+
+        const srcCleared = emptyCleaningRoomFields(freshSrc);
+        tx.update(hotelSubDocRef(hotelId, 'rooms', freshDst.id), buildStaffRoomUpdateFields(dstUpdated));
+        tx.update(hotelSubDocRef(hotelId, 'public_rooms', freshDst.id), {
+          status: 'مشغولة',
+          isAvailable: false,
+          updatedAt: serverTimestamp(),
+        });
+        tx.update(hotelSubDocRef(hotelId, 'rooms', freshSrc.id), buildStaffRoomUpdateFields(srcCleared));
+        tx.update(hotelSubDocRef(hotelId, 'public_rooms', freshSrc.id), {
+          status: 'تحت التنظيف',
+          isAvailable: false,
+          updatedAt: serverTimestamp(),
+        });
       });
-      batch.update(hotelSubDocRef(hotelId, 'rooms', src.id), srcStaff);
-      batch.update(hotelSubDocRef(hotelId, 'public_rooms', src.id), {
-        status: 'تحت التنظيف',
-        isAvailable: false,
-        updatedAt: serverTimestamp(),
-      });
-      await batch.commit();
     } catch (err) {
+      if (shouldFallbackOffline(err)) return queueTransferGuest(src, dst);
+      if (
+        err instanceof Error &&
+        (err.message.includes('تعذر العثور') ||
+          err.message.includes('ليست مشغولة') ||
+          err.message.includes('ليست متاحة'))
+      ) {
+        throw err;
+      }
       handleFirestoreError(err, OperationType.UPDATE, `hotels/${hotelId}/rooms`);
     }
+
+    await recordAuditLog({
+      action: 'نقل نزيل',
+      category: 'checkin',
+      actorName: sess.name,
+      actorRole: sess.role,
+      target: `غرفة ${src.number} ➔ ${dst.number}`,
+      details: `نقل النزيل (${movedGuest}) من غرفة ${src.number} إلى ${dst.number}`,
+      hotelId,
+      ownerUid: src.ownerUid,
+    });
 
     return buildFullAppState(sess);
   },
@@ -2644,19 +5051,99 @@ export const firestoreApi = {
     const hotelId = sess.hotelId;
     const target = cleanText(companyName, 120);
     if (!target) throw new Error('يرجى اختيار اسم الشركة أو الكروب.');
+    const stamp = cleanText(
+      checkoutStamp || `${sess.name} (إخلاء كروب ${target} في ${formatTimestamp()})`,
+      200
+    );
+    const grpKey = generateSafeId('grp');
 
-    const rooms = await readRoomsDocs(hotelId);
+    const queueGroupCheckout = async (matchedRooms?: RoomData[]) => {
+      if (matchedRooms && matchedRooms.length > 0) {
+        const existingArc = (await loadArchiveSnapshot<ArchiveDoc>(hotelId)) || [];
+        const additions: ArchiveDoc[] = [];
+        for (const r of matchedRooms) {
+          const arcId = `${grpKey}_${r.id || `room_${r.rowIndex}`}`.slice(0, 120);
+          if (existingArc.some((a) => a.id === arcId)) continue;
+          const calcNights = calcNightsBetweenDates(r.fromDate, r.toDate);
+          const nightsNum = calcNights > 0 ? calcNights : Math.max(0, Math.round(Number(r.nights) || 0));
+          const guestsNum = Math.max(1, Math.round(Number(r.guestsCount) || 1));
+          const safeTotal = clampArchiveMoney(cleanNum(r.totalAmount));
+          additions.push({
+            id: arcId,
+            roomNumber: cleanText(r.number, 30),
+            roomType: cleanText(r.type, 40),
+            beds: cleanText(r.beds, 20),
+            fromDate: cleanDate(r.fromDate),
+            toDate: cleanDate(r.toDate),
+            guestName: cleanText(r.guestName, 120),
+            companyName: target,
+            phone: cleanPhone(r.phone),
+            nights: clampArchiveInt(nightsNum, 0, 3650),
+            guestsCount: clampArchiveInt(guestsNum, 1, 100),
+            groupPersonPrice: clampArchiveMoney(cleanNum(r.groupPersonPrice)),
+            price: clampArchiveMoney(cleanNum(r.price)),
+            discountPercent: 0,
+            discountAmount: 0,
+            totalAmount: safeTotal,
+            paidAmount: safeTotal,
+            remainingAmount: 0,
+            paymentMethod: 'كروب / شركة',
+            notes: cleanText(`${r.notes} [إخلاء جماعي لكروب/شركة: ${target}]`, 700),
+            lastModifiedBy: cleanText(r.lastModifiedBy, 500),
+            checkedOutBy: stamp,
+            totalDisplay: safeTotal > 0 ? String(safeTotal) : 'حساب شركة',
+            checkoutDay: extractCheckoutDay(stamp, r.toDate),
+            ownerUid: auth.currentUser?.uid || '',
+          });
+        }
+        if (additions.length > 0) {
+          await saveArchiveSnapshot(hotelId, [...existingArc, ...additions]);
+          invalidateArchiveCache();
+        }
+      }
+      return queueHotelMutation({
+        hotelId,
+        type: 'checkoutCompanyGroupRooms',
+        label: 'إخلاء كروب جماعي',
+        target,
+        actorName: sess.name,
+        actorRole: sess.role,
+        idempotencyKey: grpKey,
+        rooms: matchedRooms,
+        payload: { companyName: target, checkoutStamp: stamp },
+      });
+    };
+
+    if (isBrowserOffline()) {
+      const cached = await loadProjectedAppState(hotelId);
+      const matched = cached?.rooms.filter(
+        (r) => r.status === 'مشغولة' && String(r.companyName || '').trim() === target
+      );
+      if (!matched || matched.length === 0) {
+        throw new Error(`لا توجد غرف مشغولة حالياً تابعة للكروب (${target}).`);
+      }
+      return queueGroupCheckout(matched);
+    }
+
+    let rooms: RoomDoc[];
+    try {
+      rooms = await readRoomsDocs(hotelId);
+    } catch (err) {
+      if (shouldFallbackOffline(err)) {
+        const cached = await loadProjectedAppState(hotelId);
+        const matched = cached?.rooms.filter(
+          (r) => r.status === 'مشغولة' && String(r.companyName || '').trim() === target
+        );
+        return queueGroupCheckout(matched);
+      }
+      throw err;
+    }
     const matched = rooms.filter(
       (r) => r.status === 'مشغولة' && String(r.companyName || '').trim() === target
     );
     if (matched.length === 0) {
       throw new Error(`لا توجد غرف مشغولة حالياً تابعة للكروب (${target}).`);
     }
-
-    const stamp = cleanText(
-      checkoutStamp || `${sess.name} (إخلاء كروب ${target} في ${formatTimestamp()})`,
-      200
-    );
 
     try {
       const batch = writeBatch(db);
@@ -2673,8 +5160,9 @@ export const firestoreApi = {
         });
         const storedTotal = cleanNum(r.totalAmount);
         const finalGroupTotal = pricing.finalTotal > 0 ? pricing.finalTotal : storedTotal;
-        const archiveId = generateSafeId('arc');
+        const archiveId = `${grpKey}_${r.id}`.slice(0, 120);
 
+        const safeGroupTotal = clampArchiveMoney(finalGroupTotal);
         batch.set(hotelSubDocRef(hotelId, 'archive', archiveId), {
           id: archiveId,
           roomNumber: cleanText(r.number, 30),
@@ -2685,37 +5173,27 @@ export const firestoreApi = {
           guestName: cleanText(r.guestName, 120),
           companyName: target,
           phone: cleanPhone(r.phone),
-          nights: Math.max(0, Math.round(nightsNum)),
-          guestsCount: Math.max(1, Math.round(guestsNum)),
-          groupPersonPrice: pricing.personPrice > 0 ? pricing.personPrice : 0,
-          price: pricing.nightlyRate > 0 ? pricing.nightlyRate : 0,
+          nights: clampArchiveInt(nightsNum, 0, 3650),
+          guestsCount: clampArchiveInt(guestsNum, 1, 100),
+          groupPersonPrice: pricing.personPrice > 0 ? clampArchiveMoney(pricing.personPrice) : 0,
+          price: pricing.nightlyRate > 0 ? clampArchiveMoney(pricing.nightlyRate) : 0,
           discountPercent: 0,
           discountAmount: 0,
-          totalAmount: finalGroupTotal,
-          paidAmount: finalGroupTotal,
+          totalAmount: safeGroupTotal,
+          paidAmount: safeGroupTotal,
           remainingAmount: 0,
           paymentMethod: 'كروب / شركة',
           notes: cleanText(`${r.notes} [إخلاء جماعي لكروب/شركة: ${target}]`, 700),
           lastModifiedBy: cleanText(r.lastModifiedBy, 500),
           checkedOutBy: stamp,
-          totalDisplay: finalGroupTotal > 0 ? String(finalGroupTotal) : 'حساب شركة',
+          totalDisplay: safeGroupTotal > 0 ? String(safeGroupTotal) : 'حساب شركة',
           checkoutDay: extractCheckoutDay(stamp, r.toDate),
           ownerUid: r.ownerUid,
           createdAt: serverTimestamp(),
         });
 
         const cleanedRoom = emptyCleaningRoomFields(r);
-        const {
-          id: _id,
-          rowIndex: _ri,
-          number: _num,
-          type: _tp,
-          beds: _bd,
-          images: _im,
-          ownerUid: _ow,
-          ...staffReset
-        } = buildWritableRoomFields(cleanedRoom);
-        batch.update(hotelSubDocRef(hotelId, 'rooms', r.id), staffReset);
+        batch.update(hotelSubDocRef(hotelId, 'rooms', r.id), buildStaffRoomUpdateFields(cleanedRoom));
         batch.update(hotelSubDocRef(hotelId, 'public_rooms', r.id), {
           status: 'تحت التنظيف',
           isAvailable: false,
@@ -2725,6 +5203,7 @@ export const firestoreApi = {
       await batch.commit();
       invalidateArchiveCache();
     } catch (err) {
+      if (shouldFallbackOffline(err)) return queueGroupCheckout(matched);
       handleFirestoreError(err, OperationType.WRITE, `hotels/${hotelId}/archive`);
     }
 
@@ -2747,7 +5226,41 @@ export const firestoreApi = {
     const hotelId = sess.hotelId;
     if (!payload.type) throw new Error('لا توجد عملية محفوظة للتراجع عنها.');
 
-    const rooms = await readRoomsDocs(hotelId);
+    const queueUndo = async () => {
+      if (payload.type === 'multi_rooms_snapshot' && payload.companyName && payload.checkoutStamp) {
+        const existingArc = (await loadArchiveSnapshot<ArchiveDoc>(hotelId)) || [];
+        const comp = String(payload.companyName).trim();
+        const stamp = String(payload.checkoutStamp).trim();
+        const filtered = existingArc.filter(
+          (a) => !(a.companyName === comp && a.checkedOutBy === stamp)
+        );
+        if (filtered.length !== existingArc.length) {
+          await saveArchiveSnapshot(hotelId, filtered);
+          invalidateArchiveCache();
+        }
+      }
+      return queueHotelMutation({
+        hotelId,
+        type: 'restoreUndoSnapshot',
+        label: 'تراجع عن عملية',
+        target: payload.companyName || (payload.roomSnapshot?.room?.number ? `غرفة ${payload.roomSnapshot.room.number}` : 'استعادة حالة'),
+        actorName: sess.name,
+        actorRole: sess.role,
+        payload: { undoPayload: payload },
+      });
+    };
+
+    if (isBrowserOffline()) {
+      return queueUndo();
+    }
+
+    let rooms: RoomDoc[];
+    try {
+      rooms = await readRoomsDocs(hotelId);
+    } catch (err) {
+      if (shouldFallbackOffline(err)) return queueUndo();
+      throw err;
+    }
     const batch = writeBatch(db);
 
     const queueRestore = (rowIndex: number, snapshotRoom: RoomData) => {
@@ -2760,17 +5273,7 @@ export const firestoreApi = {
         rowIndex: existing.rowIndex,
         ownerUid: existing.ownerUid,
       };
-      const {
-        id: _id,
-        rowIndex: _ri,
-        number: _num,
-        type: _tp,
-        beds: _bd,
-        images: _im,
-        ownerUid: _ow,
-        ...staffFields
-      } = buildWritableRoomFields(merged);
-      batch.update(hotelSubDocRef(hotelId, 'rooms', existing.id), staffFields);
+      batch.update(hotelSubDocRef(hotelId, 'rooms', existing.id), buildStaffRoomUpdateFields(merged));
       batch.update(hotelSubDocRef(hotelId, 'public_rooms', existing.id), {
         status: merged.status,
         isAvailable: String(merged.status || '').trim() === 'متاحة',
@@ -2786,11 +5289,17 @@ export const firestoreApi = {
         queueRestore(Number(item.rowIndex), item.room);
       }
       if (payload.companyName && payload.checkoutStamp) {
+        const currentUid = auth.currentUser?.uid || '';
         const comp = String(payload.companyName).trim();
         const stamp = String(payload.checkoutStamp).trim();
         const archive = await readArchiveDocs(hotelId, true);
         for (const a of archive) {
-          if (a.companyName === comp && a.checkedOutBy === stamp) {
+          if (
+            currentUid &&
+            a.ownerUid === currentUid &&
+            a.companyName === comp &&
+            a.checkedOutBy === stamp
+          ) {
             batch.delete(hotelSubDocRef(hotelId, 'archive', a.id));
           }
         }
@@ -2801,6 +5310,7 @@ export const firestoreApi = {
       await batch.commit();
       invalidateArchiveCache();
     } catch (err) {
+      if (shouldFallbackOffline(err)) return queueUndo();
       handleFirestoreError(err, OperationType.WRITE, `hotels/${hotelId}/rooms`);
     }
 
@@ -2808,8 +5318,15 @@ export const firestoreApi = {
   },
 
   async getArchivedCompanyGroups(): Promise<{ groups: ArchivedGroupSummary[] }> {
-    requireHotelSession();
-    const archive = await readArchiveDocs(undefined, true);
+    const sess = requireHotelSession();
+    const archive = isBrowserOffline()
+      ? ((await loadArchiveSnapshot<ArchiveDoc>(sess.hotelId)) || [])
+      : await readArchiveDocs(sess.hotelId, true).catch(async (err) => {
+          if (shouldFallbackOffline(err)) {
+            return (await loadArchiveSnapshot<ArchiveDoc>(sess.hotelId)) || [];
+          }
+          throw err;
+        });
     const map: Record<string, ArchivedGroupSummary> = {};
 
     for (const entry of archive) {
@@ -2847,12 +5364,19 @@ export const firestoreApi = {
     companyNameRaw: string,
     checkoutDayRaw: string
   ): Promise<ArchivedGroupDetails> {
-    requireHotelSession();
+    const sess = requireHotelSession();
     const companyName = String(companyNameRaw || '').trim();
     const checkoutDay = String(checkoutDayRaw || '').trim();
     if (!companyName) throw new Error('أدخل اسم الشركة أو الكروب.');
 
-    const archive = await readArchiveDocs(undefined, true);
+    const archive = isBrowserOffline()
+      ? ((await loadArchiveSnapshot<ArchiveDoc>(sess.hotelId)) || [])
+      : await readArchiveDocs(sess.hotelId, true).catch(async (err) => {
+          if (shouldFallbackOffline(err)) {
+            return (await loadArchiveSnapshot<ArchiveDoc>(sess.hotelId)) || [];
+          }
+          throw err;
+        });
     const rooms: ArchivedGroupRoomDetail[] = [];
 
     for (const entry of archive) {
@@ -2888,18 +5412,99 @@ export const firestoreApi = {
     return { companyName, checkoutDay, rooms };
   },
 
-  async getCheckoutReportByRoom(fromRaw: string, toRaw: string): Promise<CheckoutReportResponse> {
-    requireAdminSession();
+  async getCheckoutReportByRoom(
+    fromRaw: string,
+    toRaw: string,
+    forceRefresh = false
+  ): Promise<CheckoutReportResponse> {
+    const sess = requireAdminSession();
     const fromStr = cleanDate(fromRaw);
     const toStr = cleanDate(toRaw);
     if (!fromStr || !toStr) throw new Error('صيغة التاريخ غير صالحة.');
 
-    const [roomDocs, archiveDocs] = await Promise.all([readRoomsDocs(), readArchiveDocs(undefined, true)]);
+    const loadOfflineReportSources = async () => {
+      const [cached, arc] = await Promise.all([
+        loadProjectedAppState(sess.hotelId),
+        loadArchiveSnapshot<ArchiveDoc>(sess.hotelId),
+      ]);
+      const localRoomDocs: RoomDoc[] = (cached?.rooms || []).map((r) => ({
+        ...r,
+        ownerUid: auth.currentUser?.uid || '',
+      }));
+      const localEmpDocs: EmployeeDoc[] = (cached?.employees || []).map((e) => ({
+        id: e.id || e.name,
+        name: e.name,
+        passwordHash: '',
+        salary: Number(e.salary || 0),
+        ownerUid: auth.currentUser?.uid || '',
+      }));
+      const localExpDocs: ExpenseDoc[] = (cached?.expenses || []).map((x) => ({
+        id: x.id,
+        category: x.category,
+        amount: Number(x.amount || 0),
+        expenseDate: x.expenseDate,
+        note: x.note || '',
+        recordedBy: x.recordedBy || '',
+        voucherId: x.voucherId || '',
+        ownerUid: auth.currentUser?.uid || '',
+      }));
+      const localHrDocs: HrEntryDoc[] = (cached?.hrEntries || []).map((h) => ({
+        id: h.id,
+        employeeName: h.employeeName,
+        kind: h.kind,
+        amount: Number(h.amount || 0),
+        leaveDays: Number(h.leaveDays || 0),
+        fromDate: h.fromDate || '',
+        toDate: h.toDate || '',
+        entryDate: h.entryDate || '',
+        note: h.note || '',
+        ownerUid: auth.currentUser?.uid || '',
+      }));
+      const localPriv = {
+        taxPercent: Number(cached?.taxPercent || 0),
+      } as HotelPrivateDoc;
+      return [localPriv, localRoomDocs, arc || [], localEmpDocs, localExpDocs, localHrDocs] as const;
+    };
+
+    const [priv, roomDocs, archiveDocs, employeeDocs, expenseDocs, hrDocs] = isBrowserOffline()
+      ? await loadOfflineReportSources()
+      : await Promise.all([
+          readHotelPrivateDoc(sess.hotelId),
+          readRoomsDocs(sess.hotelId),
+          readArchiveDocs(sess.hotelId, forceRefresh),
+          readEmployeesDocs(sess.hotelId),
+          readExpensesDocs(sess.hotelId),
+          readHrEntriesDocs(sess.hotelId),
+        ]).catch(async (err) => {
+          if (shouldFallbackOffline(err)) return loadOfflineReportSources();
+          throw err;
+        });
 
     const stats: Record<string, { room: string; count: number; totalAmount: number }> = {};
     for (const r of roomDocs) {
       if (r.number && !stats[r.number]) {
         stats[r.number] = { room: r.number, count: 0, totalAmount: 0 };
+      }
+    }
+
+    const empSalaryMap: Record<string, number> = {};
+    const empAdvancesMap: Record<string, number> = {};
+    const empLeavesMap: Record<string, number> = {};
+    const empStats: Record<
+      string,
+      { name: string; count: number; totalAmount: number; byPayment: Record<string, number> }
+    > = {};
+
+    let totalSalaries = 0;
+    for (const emp of employeeDocs) {
+      const n = String(emp.name || '').trim();
+      const sal = Math.max(0, Number(emp.salary || 0));
+      if (n) {
+        empSalaryMap[n] = sal;
+        totalSalaries += sal;
+        if (!empStats[n]) {
+          empStats[n] = { name: n, count: 0, totalAmount: 0, byPayment: {} };
+        }
       }
     }
 
@@ -2913,11 +5518,15 @@ export const firestoreApi = {
     };
     let grandTotalCount = 0;
     let grandTotalAmount = 0;
+    let totalLatePenalty = 0;
+    let totalFines = 0;
 
     for (const entry of archiveDocs) {
       const d = extractCheckoutDay(entry.checkedOutBy, entry.toDate);
       if (!entry.roomNumber || !d || d < fromStr || d > toStr) continue;
       const amount = Number(entry.paidAmount || entry.totalAmount || 0);
+      totalLatePenalty += Math.max(0, Number(entry.latePenalty || 0));
+      totalFines += Math.max(0, Number(entry.fines || 0));
       if (!stats[entry.roomNumber]) {
         stats[entry.roomNumber] = { room: entry.roomNumber, count: 0, totalAmount: 0 };
       }
@@ -2926,11 +5535,30 @@ export const firestoreApi = {
       grandTotalCount += 1;
       grandTotalAmount += amount;
 
+      const pmKey = entry.companyName
+        ? 'كروب / شركة'
+        : cleanPayMethod(entry.paymentMethod, 'نقدي');
       if (amount > 0) {
-        const pmKey = entry.companyName
-          ? 'كروب / شركة'
-          : cleanPayMethod(entry.paymentMethod, 'نقدي');
         paymentSummary[pmKey] = (paymentSummary[pmKey] || 0) + amount;
+      }
+
+      const rawActor = entry.checkedOutBy
+        ? parseTrackingToken(entry.checkedOutBy).actorName
+        : '';
+      const lastStep = entry.lastModifiedBy
+        ? entry.lastModifiedBy.split('➔').map((s) => s.trim()).filter(Boolean).pop() || ''
+        : '';
+      const fallbackActor = lastStep ? parseTrackingToken(lastStep).actorName : '';
+      const actorName = (rawActor && rawActor !== 'النظام' ? rawActor : fallbackActor) || 'Admin';
+
+      if (!empStats[actorName]) {
+        empStats[actorName] = { name: actorName, count: 0, totalAmount: 0, byPayment: {} };
+      }
+      empStats[actorName].count += 1;
+      empStats[actorName].totalAmount += amount;
+      if (amount > 0) {
+        empStats[actorName].byPayment[pmKey] =
+          (empStats[actorName].byPayment[pmKey] || 0) + amount;
       }
     }
 
@@ -2955,57 +5583,189 @@ export const firestoreApi = {
       }
     }
 
+    // Period Expenses
+    const filteredExpenses: ExpenseRecord[] = [];
+    const expCatMap: Record<string, ExpenseCategorySummary> = {};
+    let totalExpenses = 0;
+    for (const x of expenseDocs) {
+      if (!x.expenseDate || x.expenseDate < fromStr || x.expenseDate > toStr) continue;
+      const amt = Math.max(0, Number(x.amount || 0));
+      filteredExpenses.push({
+        id: x.id,
+        category: x.category,
+        amount: amt,
+        expenseDate: x.expenseDate,
+        note: x.note || '',
+        recordedBy: x.recordedBy || '',
+        voucherId: x.voucherId || '',
+      });
+      totalExpenses += amt;
+      if (!expCatMap[x.category]) {
+        expCatMap[x.category] = { category: x.category, totalAmount: 0, count: 0 };
+      }
+      expCatMap[x.category].totalAmount += amt;
+      expCatMap[x.category].count += 1;
+    }
+    const expensesByCategory = Object.values(expCatMap).sort(
+      (a, b) => b.totalAmount - a.totalAmount
+    );
+
+    // Period HR Advances & Leaves
+    const hrAdvances: HrEntry[] = [];
+    const hrLeaves: HrEntry[] = [];
+    let totalAdvances = 0;
+    for (const h of hrDocs) {
+      const entryDate = h.entryDate || h.fromDate || '';
+      if (!entryDate || entryDate < fromStr || entryDate > toStr) continue;
+      const item: HrEntry = {
+        id: h.id,
+        employeeName: h.employeeName,
+        kind: h.kind,
+        amount: Number(h.amount || 0),
+        leaveDays: Number(h.leaveDays || 0),
+        fromDate: h.fromDate || '',
+        toDate: h.toDate || '',
+        entryDate,
+        note: h.note || '',
+      };
+      if (h.kind === 'advance') {
+        hrAdvances.push(item);
+        totalAdvances += item.amount;
+        empAdvancesMap[h.employeeName] = (empAdvancesMap[h.employeeName] || 0) + item.amount;
+      } else {
+        hrLeaves.push(item);
+        empLeavesMap[h.employeeName] = (empLeavesMap[h.employeeName] || 0) + item.leaveDays;
+      }
+    }
+
+    const taxPercent = Math.max(0, Math.min(100, Number(priv.taxPercent || 0)));
+    const profitBeforeTax = grandTotalAmount - totalExpenses - totalSalaries - totalAdvances;
+    const taxAmount = profitBeforeTax > 0 ? Math.round((profitBeforeTax * taxPercent) / 100) : 0;
+    const netProfit = profitBeforeTax - taxAmount;
+
     const rooms = Object.values(stats).sort((a, b) =>
       a.room.localeCompare(b.room, undefined, { numeric: true })
     );
 
+    const employees = Object.values(empStats)
+      .map((e) => ({
+        ...e,
+        salary: empSalaryMap[e.name] ?? 0,
+        advancesTotal: empAdvancesMap[e.name] ?? 0,
+        leaveDaysTotal: empLeavesMap[e.name] ?? 0,
+      }))
+      .sort((a, b) => {
+        if (b.totalAmount !== a.totalAmount) return b.totalAmount - a.totalAmount;
+        if (b.count !== a.count) return b.count - a.count;
+        return a.name.localeCompare(b.name);
+      });
+
     return {
       rooms,
+      employees,
       grandTotalCount,
       grandTotalAmount,
+      totalLatePenalty,
+      totalFines,
       paymentSummary,
       activeAdvanceSummary,
       activeAdvanceTotal,
+      expenses: filteredExpenses,
+      expensesByCategory,
+      totalExpenses,
+      hrAdvances,
+      hrLeaves,
+      totalAdvances,
+      totalSalaries,
+      taxPercent,
+      profitBeforeTax,
+      taxAmount,
+      netProfit,
     };
   },
 
   async savePlayConfig(config: PlayStoreConfig): Promise<AppStateResponse> {
     const sess = requireAdminSession();
-    const saved = await persistPlayConfigDoc(
-      config,
-      {
+    const pkg = cleanText(config.packageName, 120);
+    if (!/^[a-zA-Z][a-zA-Z0-9_]*(\.[a-zA-Z0-9_]+)+$/.test(pkg)) {
+      throw new Error('صيغة معرف الحزمة (Package Name) غير صالحة، مثال: com.rtm.hotel');
+    }
+    const rawFingerprints = Array.isArray(config.sha256Fingerprints)
+      ? config.sha256Fingerprints
+      : String(config.sha256Fingerprints || '')
+          .split(/[\n,]+/)
+          .map((s) => s.trim())
+          .filter(Boolean);
+    for (const fp of rawFingerprints) {
+      if (!/^([0-9A-Fa-f]{2}:){31}[0-9A-Fa-f]{2}$/.test(fp)) {
+        throw new Error(`بصمة SHA-256 غير صالحة: ${fp}`);
+      }
+    }
+    const normalizedCfg = normalizePlayConfigBrand({
+      packageName: pkg,
+      sha256Fingerprints: rawFingerprints.slice(0, 10).map((f) => f.toUpperCase()),
+      appName: cleanText(config.appName, 60) || DEFAULT_PLAY_CONFIG.appName,
+      shortName: cleanText(config.shortName, 12) || 'RTM',
+      versionName: cleanText(config.versionName, 20) || '1.0.0',
+    });
+
+    const queuePlayCfg = () =>
+      queueHotelMutation({
+        hotelId: sess.hotelId,
+        type: 'savePlayConfig',
+        label: 'تحديث إعدادات التطبيق',
+        target: normalizedCfg.appName,
         actorName: sess.name,
         actorRole: sess.role,
-      },
-      sess.hotelId
-    );
-    void saved;
+        payload: { playConfig: normalizedCfg },
+      });
+
+    if (isBrowserOffline()) {
+      return queuePlayCfg();
+    }
+
+    try {
+      await persistPlayConfigDoc(
+        normalizedCfg,
+        {
+          actorName: sess.name,
+          actorRole: sess.role,
+        },
+        sess.hotelId
+      );
+    } catch (err) {
+      if (shouldFallbackOffline(err)) return queuePlayCfg();
+      throw err;
+    }
     return buildFullAppState(sess);
   },
 
   async saveDeveloperPlayConfig(payload: {
     config: PlayStoreConfig;
-    devPassword: string;
   }): Promise<{ playConfig: PlayStoreConfig; appState?: AppStateResponse }> {
-    await ensureGoogleSignedIn();
+    const devUser = await ensureVerifiedDeveloper();
     const hotelId = await requireActiveHotelId();
-    const priv = await readHotelPrivateDoc(hotelId);
-    const candidate = String(payload.devPassword || '').trim();
-    const ok = priv.devPasswordHash
-      ? await verifyPin(priv.devPasswordHash, candidate)
-      : candidate === MANDATORY_DEV_PASSWORD;
-    if (!ok) {
-      throw new Error('رمز المطور غير صحيح!');
-    }
+    const ownerUid = await resolveHotelOwnerUid(hotelId);
 
     const playConfig = await persistPlayConfigDoc(
       payload.config,
       {
-        actorName: activeSession?.name || 'المطور',
+        actorName: devUser.displayName || devUser.email,
         actorRole: 'ADMIN',
       },
       hotelId
     );
+
+    await recordAuditLog({
+      action: 'تحديث إعدادات المطور',
+      category: 'license',
+      actorName: devUser.email,
+      actorRole: 'ADMIN',
+      target: hotelId,
+      details: `تحديث إعدادات Play Store (${playConfig.packageName} / ${playConfig.versionName})`,
+      hotelId,
+      ownerUid,
+    });
 
     const refreshedState =
       activeSession && activeSession.role === 'ADMIN' && Date.now() <= activeSession.expiresAt
@@ -3018,51 +5778,47 @@ export const firestoreApi = {
   async getAdminFirebaseData(): Promise<AdminFirebaseDataResponse> {
     const sess = requireAdminSession();
     const hotelId = sess.hotelId;
-    const [pub, priv, roomDocs, archiveDocs, employeeDocs, auditDocs] = await Promise.all([
-      readHotelPublicDoc(hotelId),
-      readHotelPrivateDoc(hotelId),
-      readRoomsDocs(hotelId),
-      readArchiveDocs(hotelId, true),
-      readEmployeesDocs(hotelId),
-      readAuditLogsDocs(hotelId),
-    ]);
+    const loadOfflineAdminSources = async () => {
+      const [cached, arc] = await Promise.all([
+        loadProjectedAppState(hotelId),
+        loadArchiveSnapshot<ArchiveDoc>(hotelId),
+      ]);
+      const localPub = {
+        hotelEmail: auth.currentUser?.email || '',
+      } as HotelPublicDoc;
+      const localPriv = {
+        licenseActive: cached?.isActivated ?? true,
+        licenseExpiryDate: cached?.licenseExpiryDate || '',
+      } as HotelPrivateDoc;
+      const localRoomDocs: RoomDoc[] = (cached?.rooms || []).map((r) => ({
+        ...r,
+        ownerUid: auth.currentUser?.uid || '',
+      }));
+      const localEmpDocs: EmployeeDoc[] = (cached?.employees || []).map((e) => ({
+        id: e.id || e.name,
+        name: e.name,
+        passwordHash: '',
+        salary: Number(e.salary || 0),
+        ownerUid: auth.currentUser?.uid || '',
+      }));
+      return [localPub, localPriv, localRoomDocs, arc || [], localEmpDocs, [] as AuditLogDoc[]] as const;
+    };
 
-    const rooms: RoomData[] = roomDocs.map((r) => ({
-      id: r.id,
-      rowIndex: r.rowIndex,
-      number: r.number,
-      type: r.type,
-      beds: r.beds,
-      status: r.status,
-      fromDate: r.fromDate,
-      toDate: r.toDate,
-      guestName: r.guestName,
-      companyName: r.companyName,
-      phone: r.phone,
-      nights: r.nights,
-      guestsCount: r.guestsCount,
-      price: r.price,
-      discountPercent: r.discountPercent ?? '',
-      discountAmount: r.discountAmount ?? '',
-      totalAmount: r.totalAmount ?? '',
-      groupPersonPrice: r.groupPersonPrice ?? '',
-      paidAmount: r.paidAmount,
-      remainingAmount: r.remainingAmount,
-      notes: r.notes,
-      paymentMethod: r.paymentMethod,
-      lastModifiedBy: r.lastModifiedBy,
-      images: r.images || [],
-      hasBooking: Boolean(r.hasBooking),
-      bookingStatus: r.bookingStatus,
-      bookingFrom: r.bookingFrom,
-      bookingTo: r.bookingTo,
-      bookingCustomer: r.bookingCustomer,
-      bookingPhone: r.bookingPhone,
-      bookingPrice: r.bookingPrice,
-      bookingBy: r.bookingBy,
-      bookingPayment: r.bookingPayment,
-      bookingDeposit: r.bookingDeposit,
-    }));
+    const [pub, priv, roomDocs, archiveDocs, employeeDocs, auditDocs] = isBrowserOffline()
+      ? await loadOfflineAdminSources()
+      : await Promise.all([
+          readHotelPublicDoc(hotelId),
+          readHotelPrivateDoc(hotelId),
+          readRoomsDocs(hotelId),
+          readArchiveDocs(hotelId, true),
+          readEmployeesDocs(hotelId),
+          readAuditLogsDocs(hotelId),
+        ]).catch(async (err) => {
+          if (shouldFallbackOffline(err)) return loadOfflineAdminSources();
+          throw err;
+        });
+
+    const rooms: RoomData[] = roomDocs.map((r) => mapRoomDocToRoomData(r, r.images || []));
     const employees: EmployeePublic[] = employeeDocs.map((e) => ({ name: e.name }));
     const archive: AdminArchiveRecord[] = [...archiveDocs]
       .map(
@@ -3096,7 +5852,13 @@ export const firestoreApi = {
       .reverse();
 
     const normalizeAuditCategory = (rawCat: string, action: string): AuditLogCategory | null => {
-      if (rawCat === 'checkin' || rawCat === 'extend' || rawCat === 'checkout' || rawCat === 'booking') {
+      if (
+        rawCat === 'checkin' ||
+        rawCat === 'extend' ||
+        rawCat === 'checkout' ||
+        rawCat === 'booking' ||
+        rawCat === 'license'
+      ) {
         return rawCat;
       }
       if (rawCat === 'room') {
@@ -3229,106 +5991,94 @@ export const firestoreApi = {
     };
   },
 
-  async getDevStatus(): Promise<{ configured: boolean; envControlled: boolean; googleSignedIn: boolean }> {
+  async getDevStatus(): Promise<{
+    configured: boolean;
+    envControlled: boolean;
+    googleSignedIn: boolean;
+    isDeveloper: boolean;
+    email: string;
+  }> {
     if (!isFirebaseConfigured) {
-      return { configured: true, envControlled: false, googleSignedIn: false };
+      return {
+        configured: true,
+        envControlled: true,
+        googleSignedIn: false,
+        isDeveloper: false,
+        email: '',
+      };
     }
     const user = await waitForAuthReady();
     if (!user) {
-      return { configured: true, envControlled: false, googleSignedIn: false };
+      return {
+        configured: true,
+        envControlled: true,
+        googleSignedIn: false,
+        isDeveloper: false,
+        email: '',
+      };
     }
     return {
       configured: true,
-      envControlled: false,
+      envControlled: true,
       googleSignedIn: true,
+      isDeveloper: Boolean(user.emailVerified && isSystemDeveloperEmail(user.email)),
+      email: user.email || '',
     };
   },
 
-  async claimDevPassword(_password: string): Promise<{ success: boolean; message: string }> {
-    throw new Error('رمز المطور مثبّت من النظام ولا يمكن تغييره من الواجهة.');
-  },
-
-  async checkDeveloperAccess(devPass: string): Promise<{
+  async checkDeveloperAccess(): Promise<{
     success: boolean;
-    needsClaim?: boolean;
+    hotelId?: string;
+    hotelName?: string;
     expiryDate?: string;
     isActive?: boolean;
     playConfig?: PlayStoreConfig;
     message?: string;
   }> {
-    await ensureGoogleSignedIn();
+    await ensureVerifiedDeveloper();
     const hotelId = await requireActiveHotelId();
     const [pub, priv] = await Promise.all([
       readHotelPublicDoc(hotelId),
       readHotelPrivateDoc(hotelId),
     ]);
-    const candidate = String(devPass || '').trim();
-    let ok = false;
-    if (priv.devPasswordHash) {
-      ok = await verifyPin(priv.devPasswordHash, candidate);
-    } else if (candidate === MANDATORY_DEV_PASSWORD) {
-      ok = true;
-      try {
-        await updateDoc(hotelPrivateRef(hotelId), {
-          devPasswordHash: await hashPin(MANDATORY_DEV_PASSWORD),
-          updatedAt: serverTimestamp(),
-        });
-      } catch {
-        // ignore
-      }
-    }
-
-    if (!ok) {
-      throw new Error('رمز المطور غير صحيح!');
-    }
 
     const lic = pub
       ? checkLicenseEffective(pub, priv)
       : { expired: !priv.licenseActive, active: priv.licenseActive };
-    if (pub) {
-      await syncHotelPublicLicenseIfOwner(
-        hotelId,
-        auth.currentUser?.emailVerified ? auth.currentUser.uid : undefined,
-        pub,
-        lic
-      );
-    }
+
     return {
       success: true,
+      hotelId,
+      hotelName: pub?.hotelName || '',
       expiryDate: priv.licenseExpiryDate,
       isActive: lic.active,
       playConfig: priv.playConfig,
-      message: 'تم التحقق بنجاح. يمكنك تعديل فترة التشغيل.',
+      message: 'تم التحقق بحساب المطور بنجاح.',
     };
   },
 
   async setDeveloperExpiry(payload: {
     newExpiryDate: string;
-    devPassword: string;
     isActive: boolean;
   }): Promise<{ success: boolean; message: string }> {
-    await ensureGoogleSignedIn();
+    const devUser = await ensureVerifiedDeveloper();
     const hotelId = await requireActiveHotelId();
     const newExpiryDate = payload.newExpiryDate ? cleanDate(payload.newExpiryDate) : '';
     if (payload.newExpiryDate && !newExpiryDate) {
       throw new Error('صيغة التاريخ غير صالحة.');
     }
 
-    const priv = await readHotelPrivateDoc(hotelId);
-    const candidate = String(payload.devPassword || '').trim();
-    const ok = priv.devPasswordHash
-      ? await verifyPin(priv.devPasswordHash, candidate)
-      : candidate === MANDATORY_DEV_PASSWORD;
-    if (!ok) {
-      throw new Error('رمز المطور غير صحيح!');
-    }
-
+    const prevPriv = await readHotelPrivateDoc(hotelId);
     const isActive = payload.isActive !== false;
     const isNowExpired =
       !isActive ||
       (Boolean(newExpiryDate) &&
         !Number.isNaN(new Date(`${newExpiryDate}T23:59:59.999`).getTime()) &&
         Date.now() > new Date(`${newExpiryDate}T23:59:59.999`).getTime());
+
+    const logId = generateSafeId('log');
+    const prevStateLabel = `${prevPriv.licenseActive ? 'مفعّل' : 'موقوف'} (${prevPriv.licenseExpiryDate || 'مفتوح'})`;
+    const nextStateLabel = `${isActive ? 'مفعّل' : 'موقوف'} (${newExpiryDate || 'مفتوح'})`;
 
     try {
       const batch = writeBatch(db);
@@ -3341,11 +6091,29 @@ export const firestoreApi = {
         isExpired: isNowExpired,
         isActivated: !isNowExpired,
         expiryMessage: isNowExpired
-          ? 'انتهت صلاحية تفعيل النظام. يرجى مراجعة المطور لتجديد الترخيص.'
+          ? 'انتهت صلاحية تفعيل النظام. يرجى التواصل مع واتساب النظام (009647701608277) لتجديد الترخيص.'
           : '',
         updatedAt: serverTimestamp(),
       });
+      batch.set(
+        hotelSubDocRef(hotelId, 'audit_logs', logId),
+        buildAuditLogPayload({
+          id: logId,
+          action: isActive ? 'تحديث/تمديد ترخيص' : 'إيقاف ترخيص',
+          category: 'license',
+          actorName: devUser.email,
+          actorRole: 'ADMIN',
+          actorUid: devUser.uid,
+          target: hotelId,
+          details: `تعديل الترخيص من [${prevStateLabel}] إلى [${nextStateLabel}]`,
+          ownerUid: prevPriv.ownerUid,
+        })
+      );
       await batch.commit();
+      if (cachedHotelId === hotelId) {
+        cachedLicenseActive = isActive;
+        cachedLicenseExpiryDate = newExpiryDate;
+      }
     } catch (err) {
       handleFirestoreError(err, OperationType.UPDATE, `hotels/${hotelId}/config`);
     }
@@ -3368,3 +6136,910 @@ export const firestoreApi = {
 };
 
 export { PAY_METHODS, ROOM_TYPES };
+
+/* ==================== Offline-First Replay Engine Registration ==================== */
+
+async function uploadOfflineMediaRecord(rec: OfflineMediaRecord): Promise<string> {
+  const dataUrl = String(rec.dataUrl || '').trim();
+  if (dataUrl.length < 22 || dataUrl.length > 400000 || !RASTER_IMAGE_DATA_URL_RE.test(dataUrl)) {
+    throw new Error('صيغة الصورة غير مدعومة أو حجمها يتجاوز الحد المسموح.');
+  }
+  const hotelId = rec.hotelId;
+  const ownerUid = await resolveHotelOwnerUid(hotelId);
+  const mediaId = rec.id.startsWith('local-media:') ? rec.id.slice('local-media:'.length) : generateSafeId('med');
+  await setDoc(hotelSubDocRef(hotelId, 'hotel_media', mediaId), {
+    id: mediaId,
+    scope: rec.scope,
+    dataUrl,
+    ownerUid,
+    createdAt: serverTimestamp(),
+  });
+  setMediaCacheEntry(`${hotelId}::${mediaId}`, dataUrl);
+  return `media:${mediaId}`;
+}
+
+async function executeQueuedHotelOp(
+  op: OfflineOperation,
+  mediaRefMap?: Record<string, string>
+): Promise<void> {
+  if (!auth.currentUser) {
+    throw new Error('SESSION_EXPIRED');
+  }
+  if (isCachedLicenseExpired()) {
+    throw new Error('انتهت صلاحية تفعيل النظام. يرجى التواصل مع واتساب النظام (009647701608277) لتجديد الترخيص.');
+  }
+
+  const hotelId = op.hotelId;
+  const p = op.payload || {};
+  const ownerUid = await resolveHotelOwnerUid(hotelId);
+
+  const loadRoomMapForRows = async (
+    tx: Parameters<Parameters<typeof runTransaction>[1]>[0],
+    rowIndices: number[],
+    fallbackRoomNumber?: string
+  ): Promise<{ map: Record<number, RoomConflictSnapshot | undefined>; docs: Record<number, RoomDoc> }> => {
+    const roomsList = await readRoomsDocs(hotelId);
+    const map: Record<number, RoomConflictSnapshot | undefined> = {};
+    const docs: Record<number, RoomDoc> = {};
+    const targetNum = String(fallbackRoomNumber || '').trim().toLowerCase();
+    for (const ri of rowIndices) {
+      let found = roomsList.find((r) => r.rowIndex === ri);
+      if (!found && targetNum) {
+        found = roomsList.find((r) => String(r.number || '').trim().toLowerCase() === targetNum);
+      }
+      if (!found && rowIndices.length === 1 && String(op.target || '').startsWith('غرفة ')) {
+        const extracted = String(op.target).replace(/^غرفة\s+/, '').trim().toLowerCase();
+        if (extracted && !extracted.startsWith('#')) {
+          found = roomsList.find((r) => String(r.number || '').trim().toLowerCase() === extracted);
+        }
+      }
+      if (!found) continue;
+      const snap = await tx.get(hotelSubDocRef(hotelId, 'rooms', found.id));
+      if (!snap.exists()) continue;
+      const data = snap.data() as RoomDoc;
+      docs[ri] = data;
+      map[ri] = makeRoomConflictSnapshot(data);
+    }
+    return { map, docs };
+  };
+
+  switch (op.type) {
+    case 'setRoomCleaningDone': {
+      const rowIndex = Number(p.rowIndex);
+      await runTransaction(db, async (tx) => {
+        const { map, docs } = await loadRoomMapForRows(tx, [rowIndex]);
+        const conflict = detectRoomMutationConflict(op, map);
+        if (conflict.conflict) throw new SyncConflictError(conflict.reason, conflict.serverSnapshot);
+        const room = docs[rowIndex];
+        tx.update(hotelSubDocRef(hotelId, 'rooms', room.id), {
+          status: 'متاحة',
+          updatedAt: serverTimestamp(),
+        });
+        tx.update(hotelSubDocRef(hotelId, 'public_rooms', room.id), {
+          status: 'متاحة',
+          isAvailable: true,
+          updatedAt: serverTimestamp(),
+        });
+      });
+      return;
+    }
+
+    case 'setRoomMaintenance': {
+      const rowIndex = Number(p.rowIndex);
+      const nextStatus: RoomStatus = p.underMaintenance ? 'تحت الصيانة' : 'متاحة';
+      await runTransaction(db, async (tx) => {
+        const { map, docs } = await loadRoomMapForRows(tx, [rowIndex]);
+        const conflict = detectRoomMutationConflict(op, map);
+        if (conflict.conflict) throw new SyncConflictError(conflict.reason, conflict.serverSnapshot);
+        const room = docs[rowIndex];
+        tx.update(hotelSubDocRef(hotelId, 'rooms', room.id), {
+          status: nextStatus,
+          updatedAt: serverTimestamp(),
+        });
+        tx.update(hotelSubDocRef(hotelId, 'public_rooms', room.id), {
+          status: nextStatus,
+          isAvailable: nextStatus === 'متاحة',
+          updatedAt: serverTimestamp(),
+        });
+      });
+      return;
+    }
+
+    case 'saveAdvanceReservation': {
+      const rowIndex = Number(p.rowIndex);
+      await runTransaction(db, async (tx) => {
+        const { map, docs } = await loadRoomMapForRows(tx, [rowIndex]);
+        const conflict = detectRoomMutationConflict(op, map);
+        if (conflict.conflict) throw new SyncConflictError(conflict.reason, conflict.serverSnapshot);
+        const room = docs[rowIndex];
+        tx.update(hotelSubDocRef(hotelId, 'rooms', room.id), {
+          hasBooking: true,
+          bookingStatus: 'محجوزة',
+          bookingFrom: cleanDate(p.bookingFrom),
+          bookingTo: cleanDate(p.bookingTo),
+          bookingCustomer: cleanText(p.bookingCustomer, 120),
+          bookingPhone: cleanPhone(p.bookingPhone),
+          bookingPrice: String(cleanNum(p.bookingPrice)),
+          bookingPayment: cleanPayMethod(p.bookingPayment, 'FIB'),
+          bookingDeposit: String(cleanNum(p.bookingDeposit)),
+          bookingBy: cleanText(p.bookingBy || `${op.actorName} (${formatTimestamp()})`, 200),
+          updatedAt: serverTimestamp(),
+        });
+        tx.update(hotelSubDocRef(hotelId, 'public_rooms', room.id), {
+          hasBooking: true,
+          updatedAt: serverTimestamp(),
+        });
+      });
+      return;
+    }
+
+    case 'cancelAdvanceReservation': {
+      const rowIndex = Number(p.rowIndex);
+      await runTransaction(db, async (tx) => {
+        const { map, docs } = await loadRoomMapForRows(tx, [rowIndex]);
+        const conflict = detectRoomMutationConflict(op, map);
+        if (conflict.conflict) throw new SyncConflictError(conflict.reason, conflict.serverSnapshot);
+        const room = docs[rowIndex];
+        tx.update(hotelSubDocRef(hotelId, 'rooms', room.id), {
+          hasBooking: false,
+          bookingStatus: '',
+          bookingFrom: '',
+          bookingTo: '',
+          bookingCustomer: '',
+          bookingPhone: '',
+          bookingPrice: '',
+          bookingBy: '',
+          bookingPayment: 'FIB',
+          bookingDeposit: '',
+          updatedAt: serverTimestamp(),
+        });
+        tx.update(hotelSubDocRef(hotelId, 'public_rooms', room.id), {
+          hasBooking: false,
+          updatedAt: serverTimestamp(),
+        });
+      });
+      return;
+    }
+
+    case 'saveRoomBooking': {
+      const rowIndex = Number(p.rowIndex);
+      await runTransaction(db, async (tx) => {
+        const { map, docs } = await loadRoomMapForRows(tx, [rowIndex]);
+        const conflict = detectRoomMutationConflict(op, map);
+        if (conflict.conflict) throw new SyncConflictError(conflict.reason, conflict.serverSnapshot);
+        const room = docs[rowIndex];
+        const nextRoom: RoomDoc = {
+          ...room,
+          status: 'مشغولة',
+          fromDate: cleanDate(p.fromDate),
+          toDate: cleanDate(p.toDate),
+          guestName: cleanText(p.guestName, 120),
+          companyName: cleanText(p.companyName, 120),
+          phone: cleanPhone(p.phone),
+          nights: String(p.nights || ''),
+          guestsCount: String(p.guestsCount || '1'),
+          groupPersonPrice: String(p.groupPersonPrice || ''),
+          price: String(p.price || ''),
+          discountPercent: '',
+          discountAmount: String(p.discountAmount || ''),
+          totalAmount: String(p.totalAmount || ''),
+          paidAmount: String(p.paidAmount || ''),
+          remainingAmount: String(p.remainingAmount || ''),
+          notes: cleanText(p.notes, 600),
+          paymentMethod: cleanPayMethod(p.paymentMethod, 'نقدي'),
+          lastModifiedBy: cleanText(p.lastModifiedBy || `${op.actorName} (مزامنة ${formatTimestamp()})`, 500),
+          ...(p.clearReservation
+            ? {
+                hasBooking: false,
+                bookingStatus: '',
+                bookingFrom: '',
+                bookingTo: '',
+                bookingCustomer: '',
+                bookingPhone: '',
+                bookingPrice: '',
+                bookingBy: '',
+                bookingPayment: 'FIB' as PaymentMethod,
+                bookingDeposit: '',
+              }
+            : {}),
+        };
+        tx.update(hotelSubDocRef(hotelId, 'rooms', room.id), buildStaffRoomUpdateFields(nextRoom));
+        tx.update(hotelSubDocRef(hotelId, 'public_rooms', room.id), {
+          status: 'مشغولة',
+          isAvailable: false,
+          hasBooking: nextRoom.hasBooking,
+          updatedAt: serverTimestamp(),
+        });
+      });
+      return;
+    }
+
+    case 'transferRoomReservation': {
+      const fromRow = Number(p.fromRowIndex);
+      const toRow = Number(p.toRowIndex);
+      await runTransaction(db, async (tx) => {
+        const { map, docs } = await loadRoomMapForRows(tx, [fromRow, toRow]);
+        const conflict = detectRoomMutationConflict(op, map);
+        if (conflict.conflict) throw new SyncConflictError(conflict.reason, conflict.serverSnapshot);
+        const src = docs[fromRow];
+        const dst = docs[toRow];
+        tx.update(hotelSubDocRef(hotelId, 'rooms', dst.id), {
+          hasBooking: true,
+          bookingStatus: 'محجوزة',
+          bookingFrom: src.bookingFrom,
+          bookingTo: src.bookingTo,
+          bookingCustomer: src.bookingCustomer,
+          bookingPhone: src.bookingPhone,
+          bookingPrice: src.bookingPrice,
+          bookingDeposit: src.bookingDeposit,
+          bookingPayment: src.bookingPayment,
+          bookingBy: cleanText(`${op.actorName} (نقل حجز متزامن ${formatTimestamp()})`, 200),
+          updatedAt: serverTimestamp(),
+        });
+        tx.update(hotelSubDocRef(hotelId, 'public_rooms', dst.id), {
+          hasBooking: true,
+          updatedAt: serverTimestamp(),
+        });
+        tx.update(hotelSubDocRef(hotelId, 'rooms', src.id), {
+          hasBooking: false,
+          bookingStatus: '',
+          bookingFrom: '',
+          bookingTo: '',
+          bookingCustomer: '',
+          bookingPhone: '',
+          bookingPrice: '',
+          bookingDeposit: '',
+          bookingBy: '',
+          updatedAt: serverTimestamp(),
+        });
+        tx.update(hotelSubDocRef(hotelId, 'public_rooms', src.id), {
+          hasBooking: false,
+          updatedAt: serverTimestamp(),
+        });
+      });
+      return;
+    }
+
+    case 'transferOccupiedGuest': {
+      const fromRow = Number(p.fromRowIndex);
+      const toRow = Number(p.toRowIndex);
+      await runTransaction(db, async (tx) => {
+        const { map, docs } = await loadRoomMapForRows(tx, [fromRow, toRow]);
+        const conflict = detectRoomMutationConflict(op, map);
+        if (conflict.conflict) throw new SyncConflictError(conflict.reason, conflict.serverSnapshot);
+        const src = docs[fromRow];
+        const dst = docs[toRow];
+        const dstUpdated: RoomDoc = {
+          ...dst,
+          status: 'مشغولة',
+          fromDate: src.fromDate,
+          toDate: src.toDate,
+          guestName: src.guestName,
+          companyName: src.companyName,
+          phone: src.phone,
+          nights: src.nights,
+          guestsCount: src.guestsCount,
+          groupPersonPrice: src.groupPersonPrice || '',
+          price: src.price,
+          discountPercent: src.discountPercent || '',
+          discountAmount: src.discountAmount || '',
+          totalAmount: src.totalAmount || '',
+          paidAmount: src.paidAmount,
+          remainingAmount: src.remainingAmount,
+          notes: src.notes,
+          paymentMethod: src.paymentMethod,
+          lastModifiedBy: src.lastModifiedBy,
+        };
+        const srcCleared = emptyCleaningRoomFields(src);
+        tx.update(hotelSubDocRef(hotelId, 'rooms', dst.id), buildStaffRoomUpdateFields(dstUpdated));
+        tx.update(hotelSubDocRef(hotelId, 'public_rooms', dst.id), {
+          status: 'مشغولة',
+          isAvailable: false,
+          updatedAt: serverTimestamp(),
+        });
+        tx.update(hotelSubDocRef(hotelId, 'rooms', src.id), buildStaffRoomUpdateFields(srcCleared));
+        tx.update(hotelSubDocRef(hotelId, 'public_rooms', src.id), {
+          status: 'تحت التنظيف',
+          isAvailable: false,
+          updatedAt: serverTimestamp(),
+        });
+      });
+      return;
+    }
+
+    case 'settleAndCheckoutRoom': {
+      const rowIndex = Number(p.rowIndex);
+      const archiveId = String(p.archiveId || op.idempotencyKey);
+      await runTransaction(db, async (tx) => {
+        // Idempotency guard: if this archive record already exists, replay already succeeded
+        const existingArc = await tx.get(hotelSubDocRef(hotelId, 'archive', archiveId));
+        if (existingArc.exists()) return;
+
+        const { map, docs } = await loadRoomMapForRows(tx, [rowIndex]);
+        const conflict = detectRoomMutationConflict(op, map);
+        if (conflict.conflict) throw new SyncConflictError(conflict.reason, conflict.serverSnapshot);
+
+        const freshRoom = docs[rowIndex];
+        const company = String(freshRoom.companyName || '').trim();
+        const calcNights = calcNightsBetweenDates(freshRoom.fromDate, freshRoom.toDate);
+        const nightsNum = calcNights > 0 ? calcNights : Math.max(0, Math.round(Number(freshRoom.nights) || 0));
+        const guestsNum = Math.max(1, Math.round(Number(freshRoom.guestsCount) || 1));
+        const safeLatePenalty = clampArchiveMoney(Math.max(0, Math.round(Number(p.latePenalty || 0))));
+        const safeFines = clampArchiveMoney(Math.max(0, Math.round(Number(p.fines || 0))));
+        const replayPenaltyParts: string[] = [];
+        if (safeLatePenalty > 0) replayPenaltyParts.push(`غرامة تأخيرية: ${safeLatePenalty.toLocaleString()}`);
+        if (safeFines > 0) replayPenaltyParts.push(`غرامات: ${safeFines.toLocaleString()}`);
+        const replayPenaltyNote = replayPenaltyParts.length > 0 ? ` [${replayPenaltyParts.join(' | ')}]` : '';
+        const computedTotal = Number(p.totalAmount || freshRoom.totalAmount || 0) + safeLatePenalty + safeFines;
+        const safeComputedTotal = clampArchiveMoney(computedTotal);
+        const payMethod = cleanPayMethod(p.paymentMethod, 'نقدي');
+        const checkedOutBy = cleanText(`${op.actorName} (${formatTimestamp()})`, 200);
+
+        tx.set(hotelSubDocRef(hotelId, 'archive', archiveId), {
+          id: archiveId,
+          roomNumber: cleanText(freshRoom.number, 30),
+          roomType: cleanText(freshRoom.type, 40),
+          beds: cleanText(freshRoom.beds, 20),
+          fromDate: cleanDate(freshRoom.fromDate),
+          toDate: cleanDate(freshRoom.toDate),
+          guestName: cleanText(freshRoom.guestName, 120),
+          companyName: cleanText(company, 120),
+          phone: cleanPhone(freshRoom.phone),
+          nights: clampArchiveInt(nightsNum, 0, 3650),
+          guestsCount: clampArchiveInt(guestsNum, 1, 100),
+          groupPersonPrice: company ? clampArchiveMoney(cleanNum(freshRoom.groupPersonPrice)) : 0,
+          price: clampArchiveMoney(cleanNum(freshRoom.price)),
+          discountPercent: 0,
+          discountAmount: !company ? clampArchiveMoney(cleanNum(freshRoom.discountAmount)) : 0,
+          totalAmount: safeComputedTotal,
+          paidAmount: safeComputedTotal,
+          remainingAmount: 0,
+          latePenalty: safeLatePenalty,
+          fines: safeFines,
+          paymentMethod: company ? 'كروب / شركة' : payMethod,
+          notes: cleanText(`${freshRoom.notes}${replayPenaltyNote} [إخلاء متزامن من العمل دون إنترنت]`, 700),
+          lastModifiedBy: cleanText(freshRoom.lastModifiedBy, 500),
+          checkedOutBy,
+          totalDisplay: company && safeComputedTotal <= 0 ? 'حساب شركة' : String(safeComputedTotal),
+          checkoutDay: extractCheckoutDay(checkedOutBy, freshRoom.toDate),
+          ownerUid: freshRoom.ownerUid,
+          createdAt: serverTimestamp(),
+        });
+        tx.update(hotelSubDocRef(hotelId, 'rooms', freshRoom.id), buildStaffRoomUpdateFields(emptyCleaningRoomFields(freshRoom)));
+        tx.update(hotelSubDocRef(hotelId, 'public_rooms', freshRoom.id), {
+          status: 'تحت التنظيف',
+          isAvailable: false,
+          updatedAt: serverTimestamp(),
+        });
+      });
+      invalidateArchiveCache();
+      return;
+    }
+
+    case 'checkoutCompanyGroupRooms': {
+      const target = cleanText(p.companyName, 120);
+      const rooms = await readRoomsDocs(hotelId);
+      const matched = rooms.filter((r) => r.status === 'مشغولة' && String(r.companyName || '').trim() === target);
+      if (matched.length === 0) return;
+      const stamp = cleanText(String(p.checkoutStamp || `${op.actorName} (إخلاء كروب ${target})`), 200);
+      const batch = writeBatch(db);
+      for (const r of matched) {
+        const archiveId = `${op.idempotencyKey}_${r.id}`.slice(0, 120);
+        const existingArc = await getDoc(hotelSubDocRef(hotelId, 'archive', archiveId));
+        if (existingArc.exists()) continue;
+        const nightsNum = clampArchiveInt(calcNightsBetweenDates(r.fromDate, r.toDate) || Number(r.nights) || 0, 0, 3650);
+        const guestsNum = clampArchiveInt(r.guestsCount || 1, 1, 100);
+        const safeGroupTotal = clampArchiveMoney(cleanNum(r.totalAmount));
+        batch.set(hotelSubDocRef(hotelId, 'archive', archiveId), {
+          id: archiveId,
+          roomNumber: cleanText(r.number, 30),
+          roomType: cleanText(r.type, 40),
+          beds: cleanText(r.beds, 20),
+          fromDate: cleanDate(r.fromDate),
+          toDate: cleanDate(r.toDate),
+          guestName: cleanText(r.guestName, 120),
+          companyName: target,
+          phone: cleanPhone(r.phone),
+          nights: nightsNum,
+          guestsCount: guestsNum,
+          groupPersonPrice: clampArchiveMoney(cleanNum(r.groupPersonPrice)),
+          price: clampArchiveMoney(cleanNum(r.price)),
+          discountPercent: 0,
+          discountAmount: 0,
+          totalAmount: safeGroupTotal,
+          paidAmount: safeGroupTotal,
+          remainingAmount: 0,
+          paymentMethod: 'كروب / شركة',
+          notes: cleanText(`${r.notes} [إخلاء جماعي لكروب/شركة: ${target}]`, 700),
+          lastModifiedBy: cleanText(r.lastModifiedBy, 500),
+          checkedOutBy: stamp,
+          totalDisplay: safeGroupTotal > 0 ? String(safeGroupTotal) : 'حساب شركة',
+          checkoutDay: extractCheckoutDay(stamp, r.toDate),
+          ownerUid: r.ownerUid,
+          createdAt: serverTimestamp(),
+        });
+        batch.update(hotelSubDocRef(hotelId, 'rooms', r.id), buildStaffRoomUpdateFields(emptyCleaningRoomFields(r)));
+        batch.update(hotelSubDocRef(hotelId, 'public_rooms', r.id), {
+          status: 'تحت التنظيف',
+          isAvailable: false,
+          updatedAt: serverTimestamp(),
+        });
+      }
+      await batch.commit();
+      invalidateArchiveCache();
+      return;
+    }
+
+    case 'addExpense': {
+      const expenseId = String(p.expenseId || op.idempotencyKey);
+      try {
+        const existing = await getDoc(hotelSubDocRef(hotelId, 'expenses', expenseId));
+        if (existing.exists()) return;
+      } catch {
+        // Non-owner staff cannot read expenses; Firestore create rules enforce non-overwrite.
+      }
+      const pub = await readHotelPublicDoc(hotelId);
+      const category = cleanText(p.category, 100);
+      const nextCategories = mergeExpenseCategories(pub?.expenseCategories, [category]);
+      const batch = writeBatch(db);
+      batch.set(hotelSubDocRef(hotelId, 'expenses', expenseId), {
+        id: expenseId,
+        category,
+        amount: Math.round(cleanNum(p.amount)),
+        expenseDate: cleanDate(p.expenseDate) || getIsoDateDaysFromNow(0),
+        note: cleanText(p.note, 400),
+        recordedBy: cleanText(op.actorName, 80) || 'Admin',
+        ownerUid,
+        createdAt: serverTimestamp(),
+      });
+      if (pub && !arraysEqual(pub.expenseCategories, nextCategories)) {
+        batch.update(hotelPublicRef(hotelId), {
+          expenseCategories: nextCategories,
+          updatedAt: serverTimestamp(),
+        });
+      }
+      await batch.commit();
+      return;
+    }
+
+    case 'updateExpense': {
+      const expenseId = String(p.expenseId || '');
+      const pub = await readHotelPublicDoc(hotelId);
+      const category = cleanText(p.category, 100);
+      const nextCategories = mergeExpenseCategories(pub?.expenseCategories, [category]);
+      const batch = writeBatch(db);
+      batch.update(hotelSubDocRef(hotelId, 'expenses', expenseId), {
+        category,
+        amount: Math.round(cleanNum(p.amount)),
+        expenseDate: cleanDate(p.expenseDate) || getIsoDateDaysFromNow(0),
+        note: cleanText(p.note, 400),
+      });
+      if (pub && !arraysEqual(pub.expenseCategories, nextCategories)) {
+        batch.update(hotelPublicRef(hotelId), {
+          expenseCategories: nextCategories,
+          updatedAt: serverTimestamp(),
+        });
+      }
+      await batch.commit();
+      return;
+    }
+
+    case 'deleteExpense': {
+      await deleteDoc(hotelSubDocRef(hotelId, 'expenses', String(p.expenseId || '')));
+      return;
+    }
+
+    case 'addDailyExpense':
+    case 'addVoucher': {
+      const voucherId = String(p.voucherId || op.idempotencyKey);
+      try {
+        const existing = await getDoc(hotelSubDocRef(hotelId, 'vouchers', voucherId));
+        if (existing.exists()) return;
+      } catch {
+        // Non-owner staff cannot read vouchers; Firestore create rules reject duplicates (update: false).
+      }
+      const expenseId = String(p.expenseId || '');
+      const category = cleanText(p.category, 100);
+      const pub = await readHotelPublicDoc(hotelId);
+      const nextCategories = mergeExpenseCategories(pub?.expenseCategories, [category]);
+      const batch = writeBatch(db);
+      batch.set(hotelSubDocRef(hotelId, 'vouchers', voucherId), {
+        id: voucherId,
+        voucherNumber: cleanText(p.voucherNumber, 40) || generateVoucherNumber(),
+        partyName: cleanText(p.partyName, 120) || op.actorName,
+        category,
+        amount: Math.round(cleanNum(p.amount)),
+        voucherDate: cleanDate(p.voucherDate || p.expenseDate) || getIsoDateDaysFromNow(0),
+        note: cleanText(p.note, 400),
+        recordedBy: cleanText(p.recordedBy || op.actorName, 80),
+        linkedExpenseId: expenseId,
+        ownerUid,
+        createdAt: serverTimestamp(),
+      });
+      if (expenseId && p.includeInExpenses !== false) {
+        batch.set(hotelSubDocRef(hotelId, 'expenses', expenseId), {
+          id: expenseId,
+          category,
+          amount: Math.round(cleanNum(p.amount)),
+          expenseDate: cleanDate(p.voucherDate || p.expenseDate) || getIsoDateDaysFromNow(0),
+          note: cleanText(p.expNote || p.note, 400),
+          recordedBy: cleanText(p.recordedBy || op.actorName, 80),
+          voucherId,
+          ownerUid,
+          createdAt: serverTimestamp(),
+        });
+      }
+      if (pub && !arraysEqual(pub.expenseCategories, nextCategories)) {
+        batch.update(hotelPublicRef(hotelId), {
+          expenseCategories: nextCategories,
+          updatedAt: serverTimestamp(),
+        });
+      }
+      await batch.commit();
+      return;
+    }
+
+    case 'deleteVoucher': {
+      const batch = writeBatch(db);
+      batch.delete(hotelSubDocRef(hotelId, 'vouchers', String(p.voucherId || '')));
+      const linked = String(p.linkedExpenseId || '').trim();
+      if (linked && isValidTenantId(linked)) {
+        batch.delete(hotelSubDocRef(hotelId, 'expenses', linked));
+      }
+      await batch.commit();
+      return;
+    }
+
+    case 'addHrEntry': {
+      const entryId = String(p.entryId || op.idempotencyKey);
+      const existing = await getDoc(hotelSubDocRef(hotelId, 'hr_entries', entryId));
+      if (existing.exists()) return;
+      await setDoc(hotelSubDocRef(hotelId, 'hr_entries', entryId), {
+        id: entryId,
+        employeeName: cleanText(p.employeeName, 60),
+        kind: p.kind === 'leave' ? 'leave' : 'advance',
+        amount: Math.round(cleanNum(p.amount)),
+        leaveDays: Number(p.leaveDays || 0),
+        fromDate: cleanDate(p.fromDate),
+        toDate: cleanDate(p.toDate),
+        entryDate: cleanDate(p.entryDate) || getIsoDateDaysFromNow(0),
+        note: cleanText(p.note, 400),
+        ownerUid,
+        createdAt: serverTimestamp(),
+      });
+      return;
+    }
+
+    case 'deleteHrEntry': {
+      await deleteDoc(hotelSubDocRef(hotelId, 'hr_entries', String(p.entryId || '')));
+      return;
+    }
+
+    case 'updateHotelSettings': {
+      const pubUpdates: Record<string, unknown> = { updatedAt: serverTimestamp() };
+      if ('hotelName' in p && p.hotelName !== undefined) {
+        pubUpdates.hotelName = cleanText(p.hotelName, 80);
+      }
+      if ('hotelPhone' in p && p.hotelPhone !== undefined) {
+        pubUpdates.hotelPhone = cleanPhone(p.hotelPhone);
+      }
+      if ('hotelEmail' in p && p.hotelEmail !== undefined) {
+        pubUpdates.hotelEmail = cleanText(p.hotelEmail, 120);
+      }
+      if ('hotelAddress' in p && p.hotelAddress !== undefined) {
+        pubUpdates.hotelAddress = cleanText(p.hotelAddress, 240);
+      }
+      if (p.removeLogo) {
+        pubUpdates.hotelLogo = '';
+      } else if ('hotelLogo' in p && p.hotelLogo !== undefined) {
+        const resolved = resolveRefWithMap(String(p.hotelLogo || ''), mediaRefMap);
+        if (resolved && !resolved.startsWith('local-media:')) {
+          pubUpdates.hotelLogo = cleanExternalOrRefUrl(resolved);
+        }
+      }
+      if ('hotelBarcode' in p && p.hotelBarcode !== undefined) {
+        const resolved = resolveRefWithMap(String(p.hotelBarcode || ''), mediaRefMap);
+        if (!resolved) {
+          pubUpdates.hotelBarcode = '';
+        } else if (!resolved.startsWith('local-media:')) {
+          pubUpdates.hotelBarcode = cleanExternalOrRefUrl(resolved);
+        }
+      }
+      if (Array.isArray(p.carouselTexts)) {
+        pubUpdates.carouselTexts = p.carouselTexts
+          .map((t) => cleanText(t, 160))
+          .filter(Boolean)
+          .slice(0, 10);
+      }
+      if (Array.isArray(p.carouselImages)) {
+        pubUpdates.carouselImages = resolveRefListWithMap(p.carouselImages, mediaRefMap).slice(0, 10);
+      }
+      if ('hideLoginButton' in p && typeof p.hideLoginButton === 'boolean') {
+        pubUpdates.hideLoginButton = p.hideLoginButton;
+      }
+      if ('hideServicesButton' in p && typeof p.hideServicesButton === 'boolean') {
+        pubUpdates.hideServicesButton = p.hideServicesButton;
+      }
+      await updateDoc(hotelPublicRef(hotelId), pubUpdates);
+      return;
+    }
+
+    case 'addEmployee': {
+      const empId = String(p.empId || op.idempotencyKey || generateSafeId('emp'));
+      const name = cleanText(p.name, 60);
+      const passwordHash = String(p.passwordHash || '').trim();
+      if (!name || !passwordHash) return;
+      const existingById = await getDoc(hotelSubDocRef(hotelId, 'employees', empId));
+      if (existingById.exists()) return;
+      const emps = await readEmployeesDocs(hotelId);
+      if (emps.some((e) => e.name.toLowerCase() === name.toLowerCase())) return;
+      await setDoc(hotelSubDocRef(hotelId, 'employees', empId), {
+        id: empId,
+        name,
+        passwordHash,
+        salary: Math.max(0, Math.round(cleanNum(p.salary))),
+        ownerUid,
+        createdAt: serverTimestamp(),
+      });
+      return;
+    }
+
+    case 'updateEmployee': {
+      const emps = await readEmployeesDocs(hotelId);
+      const origName = cleanText(p.originalName, 60);
+      const target =
+        emps.find((e) => p.empId && e.id === String(p.empId)) ||
+        emps.find((e) => origName && e.name.toLowerCase() === origName.toLowerCase());
+      if (!target) return;
+      const newName = cleanText(p.newName || target.name, 60);
+      const updates: Record<string, unknown> = {
+        name: newName,
+        updatedAt: serverTimestamp(),
+      };
+      if (p.passwordHash) {
+        updates.passwordHash = String(p.passwordHash);
+      }
+      if (p.salary !== undefined) {
+        updates.salary = Math.max(0, Math.round(cleanNum(p.salary)));
+      }
+      const nextReplayRole = normalizeEmployeeAccessRole(p.accessRole);
+      if (nextReplayRole) {
+        updates.accessRole = nextReplayRole;
+      }
+      await updateDoc(hotelSubDocRef(hotelId, 'employees', target.id), updates);
+      return;
+    }
+
+    case 'updateEmployeeSalary': {
+      const emps = await readEmployeesDocs(hotelId);
+      const empName = cleanText(p.employeeName, 60);
+      const target =
+        emps.find((e) => p.empId && e.id === String(p.empId)) ||
+        emps.find((e) => empName && e.name.toLowerCase() === empName.toLowerCase());
+      if (!target) return;
+      await updateDoc(hotelSubDocRef(hotelId, 'employees', target.id), {
+        salary: Math.max(0, Math.round(cleanNum(p.salary))),
+        updatedAt: serverTimestamp(),
+      });
+      return;
+    }
+
+    case 'deleteEmployee': {
+      const emps = await readEmployeesDocs(hotelId);
+      const name = cleanText(p.name, 60);
+      const target =
+        emps.find((e) => p.empId && e.id === String(p.empId)) ||
+        emps.find((e) => name && e.name.toLowerCase() === name.toLowerCase());
+      if (!target) return;
+      await deleteDoc(hotelSubDocRef(hotelId, 'employees', target.id));
+      return;
+    }
+
+    case 'updateTaxPercent': {
+      const taxPercent = Math.max(0, Math.min(100, Number(p.taxPercent) || 0));
+      await updateDoc(hotelPrivateRef(hotelId), {
+        taxPercent,
+        updatedAt: serverTimestamp(),
+      });
+      return;
+    }
+
+    case 'addRoom': {
+      const number = cleanText(p.number, 30);
+      const type = String(p.type || 'مفردة').trim() as RoomType;
+      const beds = normalizeBedsFormula(String(p.beds || '1'), '1').slice(0, 20);
+      if (!number || !ROOM_TYPES.includes(type)) return;
+      const existingRooms = await readRoomsDocs(hotelId);
+      if (existingRooms.some((r) => r.number.toLowerCase() === number.toLowerCase())) return;
+      const imageRefs = resolveRefListWithMap(p.images, mediaRefMap).slice(0, 6);
+      await runTransaction(db, async (tx) => {
+        const pubSnap = await tx.get(hotelPublicRef(hotelId));
+        if (!pubSnap.exists()) throw new Error('إعدادات الفندق غير موجودة.');
+        const freshPub = pubSnap.data() as HotelPublicDoc;
+        const freshRowIndex = Math.max(2, Number(freshPub.nextRowCounter || 2));
+        if (freshRowIndex > 5000) throw new Error('تم الوصول إلى الحد الأقصى لعدد الغرف (5000).');
+        const freshRoomId = `room_${freshRowIndex}`;
+        const roomPayload: RoomDoc = {
+          id: freshRoomId,
+          rowIndex: freshRowIndex,
+          number,
+          type,
+          beds,
+          floor: cleanText(p.floor, 20),
+          status: 'متاحة',
+          fromDate: '',
+          toDate: '',
+          guestName: '',
+          companyName: '',
+          phone: '',
+          nights: '',
+          guestsCount: '',
+          price: '',
+          discountPercent: '',
+          discountAmount: '',
+          totalAmount: '',
+          groupPersonPrice: '',
+          paidAmount: '',
+          remainingAmount: '',
+          notes: '',
+          paymentMethod: 'نقدي',
+          lastModifiedBy: '',
+          images: imageRefs,
+          hasBooking: false,
+          bookingStatus: '',
+          bookingFrom: '',
+          bookingTo: '',
+          bookingCustomer: '',
+          bookingPhone: '',
+          bookingPrice: '',
+          bookingBy: '',
+          bookingPayment: 'FIB',
+          bookingDeposit: '',
+          ownerUid: freshPub.ownerUid,
+        };
+        tx.set(hotelSubDocRef(hotelId, 'rooms', freshRoomId), buildWritableRoomFields(roomPayload));
+        tx.set(hotelSubDocRef(hotelId, 'public_rooms', freshRoomId), toPublicRoomPayload(roomPayload));
+        tx.update(hotelPublicRef(hotelId), {
+          nextRowCounter: freshRowIndex + 1,
+          updatedAt: serverTimestamp(),
+        });
+      });
+      return;
+    }
+
+    case 'updateRoom': {
+      const rowIndex = Number(p.rowIndex);
+      const rooms = await readRoomsDocs(hotelId);
+      const roomNumFallback = String(p.roomNumber || p.number || '').trim().toLowerCase();
+      const target =
+        rooms.find((r) => r.rowIndex === rowIndex) ||
+        (roomNumFallback ? rooms.find((r) => r.number.toLowerCase() === roomNumFallback) : undefined);
+      if (!target) return;
+      const number = cleanText(p.number ?? target.number, 30);
+      const type = String(p.type ?? target.type).trim() as RoomType;
+      const beds = normalizeBedsFormula(String(p.beds ?? target.beds), '1').slice(0, 20);
+      const updated: RoomDoc = {
+        ...target,
+        number,
+        type: ROOM_TYPES.includes(type) ? type : target.type,
+        beds,
+        ...(p.floor !== undefined ? { floor: cleanText(p.floor, 20) } : {}),
+      };
+      if (typeof p.isMaintenance === 'boolean' && target.status !== 'مشغولة') {
+        updated.status = p.isMaintenance
+          ? 'تحت الصيانة'
+          : target.status === 'تحت الصيانة'
+            ? 'متاحة'
+            : target.status;
+      }
+      if (Array.isArray(p.images)) {
+        updated.images = resolveRefListWithMap(p.images, mediaRefMap).slice(0, 6);
+      }
+      const batch = writeBatch(db);
+      batch.set(hotelSubDocRef(hotelId, 'rooms', updated.id), buildWritableRoomFields(updated));
+      batch.set(hotelSubDocRef(hotelId, 'public_rooms', updated.id), toPublicRoomPayload(updated));
+      await batch.commit();
+      return;
+    }
+
+    case 'deleteRoom': {
+      const rowIndex = Number(p.rowIndex);
+      const rooms = await readRoomsDocs(hotelId);
+      const roomNumFallback = String(p.roomNumber || '').trim().toLowerCase();
+      const target =
+        rooms.find((r) => r.rowIndex === rowIndex) ||
+        (roomNumFallback ? rooms.find((r) => r.number.toLowerCase() === roomNumFallback) : undefined);
+      if (!target) return;
+      const batch = writeBatch(db);
+      batch.delete(hotelSubDocRef(hotelId, 'rooms', target.id));
+      batch.delete(hotelSubDocRef(hotelId, 'public_rooms', target.id));
+      await batch.commit();
+      return;
+    }
+
+    case 'restoreUndoSnapshot': {
+      const undoPayload = p.undoPayload as UndoSnapshotPayload | undefined;
+      if (!undoPayload?.type) return;
+      const rooms = await readRoomsDocs(hotelId);
+      const batch = writeBatch(db);
+      const applySnap = (ri: number, snapshotRoom: RoomData) => {
+        const existing =
+          rooms.find((r) => r.rowIndex === ri) ||
+          (snapshotRoom?.number
+            ? rooms.find((r) => r.number.toLowerCase() === snapshotRoom.number.toLowerCase())
+            : undefined);
+        if (!existing || !snapshotRoom) return;
+        const merged: RoomDoc = {
+          ...existing,
+          ...snapshotRoom,
+          id: existing.id,
+          rowIndex: existing.rowIndex,
+          ownerUid: existing.ownerUid,
+        };
+        batch.update(hotelSubDocRef(hotelId, 'rooms', existing.id), buildStaffRoomUpdateFields(merged));
+        batch.update(hotelSubDocRef(hotelId, 'public_rooms', existing.id), {
+          status: merged.status,
+          isAvailable: String(merged.status || '').trim() === 'متاحة',
+          hasBooking: Boolean(merged.hasBooking),
+          updatedAt: serverTimestamp(),
+        });
+      };
+      if (undoPayload.type === 'room_snapshot' && undoPayload.roomSnapshot) {
+        applySnap(Number(undoPayload.roomSnapshot.rowIndex), undoPayload.roomSnapshot.room);
+      } else if (undoPayload.type === 'multi_rooms_snapshot' && Array.isArray(undoPayload.roomsList)) {
+        for (const item of undoPayload.roomsList) {
+          applySnap(Number(item.rowIndex), item.room);
+        }
+        if (undoPayload.companyName && undoPayload.checkoutStamp) {
+          const currentUid = auth.currentUser?.uid || '';
+          const comp = String(undoPayload.companyName).trim();
+          const stamp = String(undoPayload.checkoutStamp).trim();
+          const archive = await readArchiveDocs(hotelId, true);
+          for (const a of archive) {
+            if (currentUid && a.ownerUid === currentUid && a.companyName === comp && a.checkedOutBy === stamp) {
+              batch.delete(hotelSubDocRef(hotelId, 'archive', a.id));
+            }
+          }
+        }
+      }
+      await batch.commit();
+      invalidateArchiveCache();
+      return;
+    }
+
+    case 'savePlayConfig': {
+      const cfg = p.playConfig as PlayStoreConfig | undefined;
+      if (!cfg) return;
+      await persistPlayConfigDoc(
+        normalizePlayConfigBrand(cfg),
+        { actorName: op.actorName, actorRole: op.actorRole },
+        hotelId
+      );
+      return;
+    }
+
+    case 'updateAdminCredentials': {
+      const newHash = String(p.newPasswordHash || '').trim();
+      if (!newHash) return;
+      await updateDoc(hotelPrivateRef(hotelId), {
+        adminPasswordHash: newHash,
+        updatedAt: serverTimestamp(),
+      });
+      return;
+    }
+  }
+}
+
+registerOfflineSyncHandlers({
+  executeOp: executeQueuedHotelOp,
+  uploadMedia: uploadOfflineMediaRecord,
+  onAfterSync: async (hotelId) => {
+    invalidateArchiveCache();
+    if (activeSession && activeSession.hotelId === hotelId && offlineStateRefreshHandler) {
+      const fresh = await buildFullAppState(activeSession);
+      offlineStateRefreshHandler(fresh);
+    }
+  },
+});
+
+void initOfflineSyncEngine();

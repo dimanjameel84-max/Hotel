@@ -5,18 +5,56 @@ import path from 'path';
 import {defineConfig} from 'vite';
 import {VitePWA} from 'vite-plugin-pwa';
 
+function readPackageVersion(): string {
+  try {
+    const pkgPath = path.resolve(__dirname, 'package.json');
+    const pkg = JSON.parse(fs.readFileSync(pkgPath, 'utf-8')) as { version?: string };
+    const ver = String(pkg.version || '').trim();
+    if (/^\d+\.\d+\.\d+(-[0-9A-Za-z.-]+)?$/.test(ver)) {
+      return ver;
+    }
+  } catch {
+    // Fallback if package.json cannot be read
+  }
+  return '1.0.0';
+}
+
+const APP_VERSION = readPackageVersion();
+
 export default defineConfig(() => {
   return {
+    define: {
+      __APP_VERSION__: JSON.stringify(APP_VERSION),
+    },
     plugins: [
+      {
+        name: 'rtm-sync-version-and-icons',
+        transformIndexHtml(html) {
+          return html.replace(
+            /(\/(?:favicon\.ico|favicon-32x32\.png|favicon-48x48\.png|pwa-192x192\.png|pwa-256x256\.png|pwa-512x512\.png|apple-touch-icon\.png))(?:\?v=[^"'\s>]*)?/g,
+            `$1?v=${APP_VERSION}`
+          );
+        },
+      },
       react(),
       tailwindcss(),
       VitePWA({
-        registerType: 'autoUpdate',
-        includeAssets: ['apple-touch-icon.png', 'pwa-192x192.png', 'pwa-512x512.png', 'pwa-maskable-512x512.png'],
+        registerType: 'prompt',
+        includeAssets: [
+          'favicon.ico',
+          'favicon-32x32.png',
+          'favicon-48x48.png',
+          'apple-touch-icon.png',
+          'pwa-192x192.png',
+          'pwa-256x256.png',
+          'pwa-512x512.png',
+          'pwa-maskable-512x512.png',
+          'icon.svg',
+        ],
         manifest: {
           id: '/',
-          name: 'rTm لإدارة الفنادق',
-          short_name: 'rTm',
+          name: 'RTM Hotel',
+          short_name: 'RTM Hotel',
           description: 'نظام متكامل لإدارة الفنادق والغرف والحجوزات والفواتير.',
           theme_color: '#0f172a',
           background_color: '#0f172a',
@@ -29,8 +67,26 @@ export default defineConfig(() => {
           categories: ['business', 'productivity'],
           icons: [
             {
+              src: '/favicon.ico',
+              sizes: '16x16 24x24 32x32 48x48 64x64 128x128 256x256',
+              type: 'image/x-icon',
+              purpose: 'any',
+            },
+            {
+              src: '/favicon-48x48.png',
+              sizes: '48x48',
+              type: 'image/png',
+              purpose: 'any',
+            },
+            {
               src: '/pwa-192x192.png',
               sizes: '192x192',
+              type: 'image/png',
+              purpose: 'any',
+            },
+            {
+              src: '/pwa-256x256.png',
+              sizes: '256x256',
               type: 'image/png',
               purpose: 'any',
             },
@@ -51,7 +107,8 @@ export default defineConfig(() => {
         workbox: {
           maximumFileSizeToCacheInBytes: 5 * 1024 * 1024,
           globPatterns: ['**/*.{js,css,html,ico,png,svg,woff,woff2}'],
-          navigateFallbackDenylist: [/^\/api/, /^\/\.well-known/],
+          ignoreURLParametersMatching: [/^v$/],
+          navigateFallbackDenylist: [/^\/api/, /^\/\.well-known/, /^\/version\.json/],
           runtimeCaching: [
             {
               urlPattern: /^https:\/\/fonts\.googleapis\.com\/.*/i,
@@ -88,22 +145,33 @@ export default defineConfig(() => {
           type: 'module',
         },
       }),
-      {
-        name: 'copy-unbundled-src-assets',
-        apply: 'build',
-        closeBundle(error?: Error): void {
-          if (error) {
-            return;
-          }
-          const distDir = path.resolve(__dirname, 'dist');
-          const srcAssets = path.resolve(__dirname, 'src/assets');
-          const distAssets = path.resolve(distDir, 'src/assets');
-          if (fs.existsSync(distDir) && fs.existsSync(srcAssets)) {
-            fs.cpSync(srcAssets, distAssets, {recursive: true, force: true});
-          }
+    ],
+    build: {
+      rollupOptions: {
+        output: {
+          manualChunks(id: string) {
+            if (!id.includes('node_modules')) return undefined;
+            if (id.includes('/firebase/') || id.includes('@firebase/')) {
+              return 'vendor-firebase';
+            }
+            if (id.includes('/lucide-react/')) {
+              return 'vendor-icons';
+            }
+            if (id.includes('/html-to-image/')) {
+              return 'vendor-capture';
+            }
+            if (
+              id.includes('/react/') ||
+              id.includes('/react-dom/') ||
+              id.includes('/scheduler/')
+            ) {
+              return 'vendor-react';
+            }
+            return undefined;
+          },
         },
       },
-    ],
+    },
     resolve: {
       alias: {
         '@': path.resolve(__dirname, '.'),

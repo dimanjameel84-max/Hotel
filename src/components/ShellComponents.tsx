@@ -8,12 +8,15 @@ import {
   Globe,
   Moon,
   Palette,
+  RefreshCw,
   ShieldCheck,
   Sun,
   Waves,
   X,
 } from 'lucide-react';
-import { useOnlineStatus, usePWAInstall } from '../hooks/usePWA';
+import { useAppUpdate, usePWAInstall } from '../hooks/usePWA';
+import { OfflineSyncWidget } from './OfflineSyncWidget';
+import { selectReleaseNotesForLang } from '../lib/appVersion';
 import { LANGUAGE_OPTIONS, useI18n } from '../lib/i18n';
 import {
   getEffectiveLogoSrc,
@@ -70,7 +73,7 @@ export const ProgramIconImg: React.FC<{
   return (
     <img
       src={src}
-      alt="rTm"
+      alt="RTM"
       referrerPolicy="no-referrer"
       onError={() => {
         if ((src as string) !== '/pwa-192x192.png') setSrc('/pwa-192x192.png');
@@ -80,17 +83,46 @@ export const ProgramIconImg: React.FC<{
   );
 };
 
-export const OfflineIndicator: React.FC = () => {
-  const isOnline = useOnlineStatus();
-  const { t } = useI18n();
-  if (isOnline) return null;
+export const HotelIconImg: React.FC<{
+  brand?: Partial<HotelBrandInfo> | null;
+  alt?: string;
+  className?: string;
+}> = ({
+  brand,
+  alt,
+  className = 'w-10 h-10 rounded-xl object-cover bg-[#0f172a] border border-white/25 shrink-0',
+}) => {
+  const effectiveSrc = getEffectiveLogoSrc(brand);
+  const [src, setSrc] = useState<string>(effectiveSrc);
+
+  React.useEffect(() => {
+    setSrc(effectiveSrc);
+  }, [effectiveSrc]);
 
   return (
-    <div className="fixed bottom-20 md:bottom-4 end-4 z-50 flex items-center gap-2 rounded-xl bg-amber-600 px-3.5 py-2 text-xs font-bold text-white shadow-lg">
-      <span className="h-2 w-2 rounded-full bg-white animate-pulse" />
-      <span>{t.offlineBanner}</span>
-    </div>
+    <img
+      src={src}
+      alt={alt || brand?.hotelName || 'RTM'}
+      referrerPolicy="no-referrer"
+      onError={() => {
+        setSrc((prev) => {
+          const current: string = prev;
+          if (current !== PROGRAM_ICON_URL && current !== '/pwa-192x192.png') {
+            return PROGRAM_ICON_URL;
+          }
+          if (current !== '/pwa-192x192.png') {
+            return '/pwa-192x192.png';
+          }
+          return current;
+        });
+      }}
+      className={className}
+    />
   );
+};
+
+export const OfflineIndicator: React.FC = () => {
+  return <OfflineSyncWidget />;
 };
 
 export const PWAInstallControl: React.FC<{
@@ -151,8 +183,9 @@ export const PWAInstallControl: React.FC<{
             </div>
             <div className="p-5 text-center space-y-3 text-sm">
               <div className="flex justify-center">
-                <ProgramIconImg
+                <HotelIconImg
                   brand={brand}
+                  alt={hotelName || t.defaultBrandTitle}
                   className="w-[76px] h-[76px] rounded-[18px] object-cover bg-[#0f172a] border-2 border-[#38bdf8] shadow-[0_6px_16px_rgba(14,165,233,0.28)]"
                 />
               </div>
@@ -291,11 +324,11 @@ export const LanguageSwitcherButton: React.FC = () => {
       <button
         type="button"
         onClick={() => setOpen(true)}
-        className="btn bg-white/15 hover:bg-white/25 border border-white/25 rounded-xl text-white w-[38px] h-[38px] p-0 shrink-0 inline-flex items-center justify-center transition cursor-pointer"
+        className="btn bg-white/15 hover:bg-white/25 border border-white/25 rounded-xl text-white w-[32px] h-[32px] min-h-[32px] sm:w-[38px] sm:h-[38px] sm:min-h-[38px] p-0 shrink-0 inline-flex items-center justify-center transition cursor-pointer"
         aria-label={t.languageModalTitle}
         title={t.languageModalTitle}
       >
-        <Globe className="w-4 h-4" />
+        <Globe className="w-3.5 h-3.5 sm:w-4 sm:h-4" />
       </button>
 
       {open && (
@@ -357,8 +390,16 @@ export const DocumentLangSelector: React.FC<{
   value: import('../lib/i18n').AppLanguage;
   onChange: (lang: import('../lib/i18n').AppLanguage) => void;
   compact?: boolean;
-}> = ({ value, onChange, compact = false }) => {
+  bilingualOnly?: boolean;
+}> = ({ value, onChange, compact = false, bilingualOnly = false }) => {
   const { t } = useI18n();
+  const langPriority: Record<string, number> = { ar: 0, kmr: 1, ckb: 2, en: 3 };
+  const orderedOptions = [...LANGUAGE_OPTIONS].sort(
+    (a, b) => (langPriority[a.id] ?? 9) - (langPriority[b.id] ?? 9)
+  );
+  const options = bilingualOnly
+    ? orderedOptions.filter((opt) => opt.id === 'ar' || opt.id === 'en')
+    : orderedOptions;
   return (
     <div
       className={`rounded-xl border border-[var(--theme-border-soft)] bg-[var(--app-surface-subtle)] ${
@@ -369,12 +410,14 @@ export const DocumentLangSelector: React.FC<{
         <Globe className="w-3.5 h-3.5 text-[var(--theme-accent-primary)]" />
         <span>{t.docLangLabel}</span>
       </span>
-      <div className="grid grid-cols-4 gap-1 flex-1 min-w-[200px] sm:flex-initial">
-        {LANGUAGE_OPTIONS.map((opt) => {
+      <div
+        className={`grid ${bilingualOnly ? 'grid-cols-2 min-w-[140px]' : 'grid-cols-4 min-w-[200px]'} gap-1 flex-1 sm:flex-initial`}
+      >
+        {options.map((opt) => {
           const active = value === opt.id;
           const shortTitle =
             opt.id === 'ar'
-              ? 'عربي'
+              ? 'العربية'
               : opt.id === 'en'
                 ? 'English'
                 : opt.id === 'ckb'
@@ -385,7 +428,7 @@ export const DocumentLangSelector: React.FC<{
               key={opt.id}
               type="button"
               onClick={() => onChange(opt.id)}
-              className={`px-2 py-1.5 rounded-lg text-[11px] font-extrabold cursor-pointer transition whitespace-nowrap ${
+              className={`px-2.5 py-1.5 rounded-lg text-[11px] font-extrabold cursor-pointer transition whitespace-nowrap ${
                 active
                   ? 'btn-grad-primary text-white shadow-xs'
                   : 'bg-[var(--app-surface)] text-[var(--theme-text-main)] border border-[var(--theme-border-soft)] hover:border-blue-500/60'
@@ -403,7 +446,9 @@ export const DocumentLangSelector: React.FC<{
 export const ThemeSwitcherButton: React.FC<{
   theme: ColorTheme;
   onChange: (t: ColorTheme) => void;
-}> = ({ theme, onChange }) => {
+  iconOnly?: boolean;
+  variant?: 'default' | 'header';
+}> = ({ theme, onChange, iconOnly = true, variant = 'default' }) => {
   const { t } = useI18n();
   const [open, setOpen] = useState(false);
 
@@ -430,15 +475,34 @@ export const ThemeSwitcherButton: React.FC<{
 
   return (
     <>
-      <button
-        type="button"
-        onClick={() => setOpen(true)}
-        aria-label={t.themeAriaLabel}
-        title={t.themeModalTitle}
-        className="btn bg-white/15 hover:bg-white/25 border border-white/25 rounded-xl text-white w-[38px] h-[38px] p-0 shrink-0 inline-flex items-center justify-center transition cursor-pointer"
-      >
-        <Palette className="w-4 h-4" />
-      </button>
+      {variant === 'header' ? (
+        <button
+          type="button"
+          onClick={() => setOpen(true)}
+          title={t.themeLabel}
+          aria-label={t.themeAriaLabel}
+          className="btn bg-white/15 hover:bg-white/25 border border-white/25 rounded-xl text-white w-[32px] h-[32px] min-h-[32px] sm:w-[38px] sm:h-[38px] sm:min-h-[38px] p-0 shrink-0 inline-flex items-center justify-center transition cursor-pointer"
+        >
+          <Palette className="w-3.5 h-3.5 sm:w-4 sm:h-4" />
+        </button>
+      ) : (
+        <div className="theme-toggle-bar" role="group" aria-label={t.themeAriaLabel}>
+          <button
+            type="button"
+            onClick={() => setOpen(true)}
+            title={t.themeLabel}
+            aria-label={t.themeAriaLabel}
+            className={
+              iconOnly
+                ? 'w-9 h-9 p-0 rounded-lg inline-flex items-center justify-center cursor-pointer bg-transparent text-[var(--theme-text-main)]'
+                : 'px-3 py-1.5 rounded-lg text-xs font-extrabold inline-flex items-center gap-1.5 cursor-pointer bg-transparent text-[var(--theme-text-main)]'
+            }
+          >
+            <Palette className="w-4 h-4 text-[var(--theme-accent-primary)]" />
+            {!iconOnly && <span>{t.themeLabel}</span>}
+          </button>
+        </div>
+      )}
 
       {open && (
         <div
@@ -505,7 +569,7 @@ export const HeaderLangAndThemeControls: React.FC<{
 }> = ({ theme, onThemeChange, showTheme = true }) => (
   <div className="inline-flex items-center gap-1.5 shrink-0">
     <LanguageSwitcherButton />
-    {showTheme && <ThemeSwitcherButton theme={theme} onChange={onThemeChange} />}
+    {showTheme && <ThemeSwitcherButton theme={theme} onChange={onThemeChange} iconOnly />}
   </div>
 );
 
@@ -569,18 +633,178 @@ export const AlertModal: React.FC<{
 
 export const SystemFooter: React.FC<{
   brand?: Partial<HotelBrandInfo> | null;
-}> = ({ brand }) => (
-  <footer className="text-center py-4 mt-4 border-t border-[var(--theme-border-soft)] text-[var(--theme-text-muted)] text-xs">
-    <div className="mb-1 flex items-center justify-center gap-2">
-      <ProgramIconImg
-        brand={brand}
-        className="program-footer-icon w-[30px] h-[30px]"
-      />
-    </div>
-    <span className="text-[var(--theme-text-muted)] font-mono-nums font-bold">
-      {PROGRAM_SUPPORT_PHONE_DISPLAY}
-    </span>
-  </footer>
-);
+}> = ({ brand }) => {
+  return (
+    <footer className="text-center py-4 mt-4 border-t border-[var(--theme-border-soft)] text-[var(--theme-text-muted)] text-xs">
+      <div className="mb-1 flex items-center justify-center gap-2">
+        <ProgramIconImg
+          brand={brand}
+          className="program-footer-icon w-[30px] h-[30px]"
+        />
+      </div>
+      <span className="text-[var(--theme-text-muted)] font-mono-nums font-bold">
+        {PROGRAM_SUPPORT_PHONE_DISPLAY}
+      </span>
+    </footer>
+  );
+};
+
+export const AppUpdateNotification: React.FC = () => {
+  const { t, lang } = useI18n();
+  const {
+    showUpdateBanner,
+    isUpdating,
+    currentVersion,
+    newVersion,
+    releaseDate,
+    detailsUrl,
+    remoteInfo,
+    applyUpdate,
+    dismissUpdate,
+  } = useAppUpdate();
+  const [showDetails, setShowDetails] = useState(false);
+
+  if (!showUpdateBanner) return null;
+
+  const releaseNotes = selectReleaseNotesForLang(remoteInfo, lang);
+  const summaryText = releaseNotes || t.appUpdateMsg;
+
+  return (
+    <>
+      <div
+        role="status"
+        aria-live="polite"
+        className="fixed bottom-4 inset-x-4 sm:inset-x-auto sm:end-4 z-[90] max-w-sm rounded-[16px] bg-[var(--app-surface)] text-[var(--theme-text-main)] border border-[var(--theme-border-soft)] shadow-2xl p-4"
+      >
+        <div className="flex items-start gap-3">
+          <RefreshCw
+            className={`w-5 h-5 text-[var(--theme-accent-primary)] shrink-0 mt-0.5 ${isUpdating ? 'animate-spin' : ''}`}
+          />
+          <div className="flex-1 min-w-0 space-y-2">
+            <div>
+              <div className="flex items-center justify-between gap-2 flex-wrap">
+                <span className="text-sm font-extrabold">{t.appUpdateTitle}</span>
+                {newVersion ? (
+                  <span className="text-[11px] font-bold font-mono-nums px-2 py-0.5 rounded-md bg-[var(--app-surface-subtle)] border border-[var(--theme-border-soft)] text-[var(--theme-accent-primary)]">
+                    {t.appUpdateVersionLabel} v{newVersion}
+                  </span>
+                ) : null}
+              </div>
+              <p className="text-xs text-[var(--theme-text-muted)] leading-relaxed mt-1 mb-0 line-clamp-2">
+                {summaryText}
+              </p>
+            </div>
+            <div className="flex items-center gap-2 pt-0.5 flex-wrap">
+              <button
+                type="button"
+                disabled={isUpdating}
+                onClick={() => void applyUpdate()}
+                className="btn-grad-primary px-3.5 py-1.5 text-xs min-h-[34px]"
+              >
+                {t.appUpdateNowBtn}
+              </button>
+              {detailsUrl ? (
+                <a
+                  href={detailsUrl}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="btn-grad-secondary px-3 py-1.5 text-xs min-h-[34px] inline-flex items-center justify-center no-underline"
+                >
+                  {t.appUpdateDownloadBtn}
+                </a>
+              ) : (newVersion || releaseNotes || releaseDate) ? (
+                <button
+                  type="button"
+                  disabled={isUpdating}
+                  onClick={() => setShowDetails(true)}
+                  className="btn-grad-secondary px-3 py-1.5 text-xs min-h-[34px]"
+                >
+                  {t.appUpdateDetailsBtn}
+                </button>
+              ) : null}
+              <button
+                type="button"
+                disabled={isUpdating}
+                onClick={dismissUpdate}
+                className="px-2.5 py-1.5 text-xs font-bold text-[var(--theme-text-muted)] hover:text-[var(--theme-text-main)] bg-transparent border-0 cursor-pointer min-h-[34px]"
+              >
+                {t.appUpdateLaterBtn}
+              </button>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      {showDetails && (
+        <div
+          className="fixed inset-0 z-[95] flex items-center justify-center bg-black/55 backdrop-blur-xs p-4"
+          onClick={() => setShowDetails(false)}
+        >
+          <div
+            className="hotel-theme-modal-box max-w-sm w-full"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-center justify-between px-4 py-3.5 border-b border-[var(--theme-border-soft)] font-extrabold text-sm">
+              <span>{t.appUpdateDetailsTitle}</span>
+              <button
+                type="button"
+                onClick={() => setShowDetails(false)}
+                className="w-7 h-7 rounded-lg hover:bg-black/10 dark:hover:bg-white/10 inline-flex items-center justify-center cursor-pointer transition"
+                aria-label={t.close}
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            <div className="p-4 space-y-3 text-xs">
+              <div className="hotel-subtle-box p-3 space-y-1.5 font-semibold">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-[var(--theme-text-muted)]">{t.appUpdateCurrentLabel}</span>
+                  <span className="font-mono-nums font-bold">v{currentVersion}</span>
+                </div>
+                {newVersion ? (
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-[var(--theme-text-muted)]">{t.appUpdateNewLabel}</span>
+                    <span className="font-mono-nums font-bold text-[var(--theme-accent-primary)]">
+                      v{newVersion}
+                    </span>
+                  </div>
+                ) : null}
+                {releaseDate ? (
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-[var(--theme-text-muted)]">{t.appUpdateDateLabel}</span>
+                    <span className="font-mono-nums font-bold">{releaseDate}</span>
+                  </div>
+                ) : null}
+              </div>
+              <p className="text-[var(--theme-text-main)] leading-relaxed mb-0">
+                {releaseNotes || t.appUpdateNoNotesMsg}
+              </p>
+              <div className="flex items-center justify-end gap-2 pt-2">
+                <button
+                  type="button"
+                  disabled={isUpdating}
+                  onClick={() => {
+                    setShowDetails(false);
+                    void applyUpdate();
+                  }}
+                  className="btn-grad-primary px-4 py-2 text-xs min-h-[36px]"
+                >
+                  {t.appUpdateNowBtn}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setShowDetails(false)}
+                  className="btn-grad-secondary px-4 py-2 text-xs min-h-[36px]"
+                >
+                  {t.close}
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
+    </>
+  );
+};
 
 export { X, getEffectiveLogoSrc };
