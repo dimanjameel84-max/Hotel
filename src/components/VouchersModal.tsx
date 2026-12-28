@@ -56,7 +56,7 @@ export const VouchersModal: React.FC<VouchersModalProps> = ({
   onPrint,
   showAlert,
 }) => {
-  const { t, tf, lang } = useI18n();
+  const { t, lang } = useI18n();
   const [docLang, setDocLang] = useState<AppLanguage>(lang);
   const [partyName, setPartyName] = useState('');
   const [catChoice, setCatChoice] = useState<string>('__NEW__');
@@ -128,7 +128,6 @@ export const VouchersModal: React.FC<VouchersModalProps> = ({
 
   if (!open) return null;
 
-  const periodLabel = periodFilter === 'month' ? t.expPeriodThisMonth : t.expPeriodAll;
   const docPeriodLabel =
     periodFilter === 'month' ? docI18n.t.expPeriodThisMonth : docI18n.t.expPeriodAll;
 
@@ -431,7 +430,7 @@ export const VouchersModal: React.FC<VouchersModalProps> = ({
                   type="checkbox"
                   checked={includeInExpenses}
                   onChange={(e) => setIncludeInExpenses(e.target.checked)}
-                  className="w-4 h-4 accent-indigo-600 rounded"
+                  className="w-4 h-4 accent-[var(--theme-accent-primary)] rounded"
                 />
                 <span>{t.vchIncludeExpenseCheck}</span>
               </label>
@@ -457,114 +456,116 @@ export const VouchersModal: React.FC<VouchersModalProps> = ({
             </div>
           </form>
 
-          {/* KPI Strip */}
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-center">
-            <div className="p-3 rounded-xl border border-[var(--theme-border-soft)] bg-[var(--theme-surface-light)]">
-              <div className="text-xs font-bold text-[var(--theme-text-muted)]">
-                {tf('vchArchiveTitle', { count: filteredVouchers.length })} ({periodLabel})
+          <div dir={docI18n.dir} lang={docLang} className="space-y-5">
+            {/* KPI Strip */}
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-center">
+              <div className="p-3 rounded-xl border border-[var(--theme-border-soft)] bg-[var(--theme-surface-light)]">
+                <div className="text-xs font-bold text-[var(--theme-text-muted)]">
+                  {docI18n.tf('vchArchiveTitle', { count: filteredVouchers.length })} ({docPeriodLabel})
+                </div>
+                <div className="text-lg font-extrabold tabular-nums mt-0.5">
+                  {filteredVouchers.length}
+                </div>
               </div>
-              <div className="text-lg font-extrabold tabular-nums mt-0.5">
-                {filteredVouchers.length}
+              <div className="p-3 rounded-xl border border-[var(--theme-border-soft)] bg-[var(--theme-surface-light)]">
+                <div className="text-xs font-bold text-[var(--theme-text-muted)]">
+                  {docI18n.t.vchTotalKpi} ({docPeriodLabel})
+                </div>
+                <div className="text-lg font-extrabold text-[var(--theme-accent-primary)] tabular-nums mt-0.5">
+                  {totalAmount.toLocaleString()} {docI18n.t.currencyIqd}
+                </div>
               </div>
             </div>
-            <div className="p-3 rounded-xl border border-[var(--theme-border-soft)] bg-[var(--theme-surface-light)]">
-              <div className="text-xs font-bold text-[var(--theme-text-muted)]">
-                {t.vchTotalKpi} ({periodLabel})
-              </div>
-              <div className="text-lg font-extrabold text-indigo-600 dark:text-indigo-400 tabular-nums mt-0.5">
-                {totalAmount.toLocaleString()} {t.currencyIqd}
-              </div>
-            </div>
-          </div>
 
-          {/* Archive Table */}
-          <div className="space-y-2">
-            <h6 className="font-extrabold text-xs text-[var(--theme-text-main)] mb-0">
-              {tf('vchArchiveTitle', { count: filteredVouchers.length })}
-            </h6>
-            <div className="overflow-x-auto max-h-[300px] overflow-y-auto rounded-xl border border-[var(--theme-border-soft)] bg-[var(--app-surface)]">
-              <table className="w-full text-center text-xs">
-                <thead className="bg-[#0f172a] text-white sticky top-0">
-                  <tr>
-                    <th className="py-2.5 px-3">{t.vchNumberCol}</th>
-                    <th className="py-2.5 px-3 text-start">{t.vchPartyLabel}</th>
-                    <th className="py-2.5 px-3 text-start">{t.expSelectCategoryLabel}</th>
-                    <th className="py-2.5 px-3">{t.printColAmount}</th>
-                    <th className="py-2.5 px-3">{t.expDateLabel}</th>
-                    <th className="py-2.5 px-3">{t.vchRecordedByCol}</th>
-                    <th className="py-2.5 px-3 text-start">{t.expNoteLabel}</th>
-                    <th className="py-2.5 px-3">{t.adminColAction}</th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-[var(--theme-border-soft)]">
-                  {filteredVouchers.length === 0 ? (
+            {/* Archive Table */}
+            <div className="space-y-2">
+              <h6 className="font-extrabold text-xs text-[var(--theme-text-main)] mb-0">
+                {docI18n.tf('vchArchiveTitle', { count: filteredVouchers.length })}
+              </h6>
+              <div className="overflow-x-auto max-h-[300px] overflow-y-auto rounded-xl border border-[var(--theme-border-soft)] bg-[var(--app-surface)]">
+                <table className="w-full text-center text-xs">
+                  <thead className="[background:var(--theme-banner-grad)] text-white sticky top-0">
                     <tr>
-                      <td colSpan={8} className="py-8 text-[var(--theme-text-muted)]">
-                        {t.vchNoVouchers}
-                      </td>
+                      <th className="py-2.5 px-3">{docI18n.t.vchNumberCol}</th>
+                      <th className="py-2.5 px-3 text-start">{docI18n.t.vchPartyLabel}</th>
+                      <th className="py-2.5 px-3 text-start">{docI18n.t.expSelectCategoryLabel}</th>
+                      <th className="py-2.5 px-3">{docI18n.t.printColAmount}</th>
+                      <th className="py-2.5 px-3">{docI18n.t.expDateLabel}</th>
+                      <th className="py-2.5 px-3">{docI18n.t.vchRecordedByCol}</th>
+                      <th className="py-2.5 px-3 text-start">{docI18n.t.expNoteLabel}</th>
+                      <th className="py-2.5 px-3">{docI18n.t.adminColAction}</th>
                     </tr>
-                  ) : (
-                    filteredVouchers.map((v) => (
-                      <tr
-                        key={v.id}
-                        className="hover:bg-black/[0.02] dark:hover:bg-white/[0.03]"
-                      >
-                        <td className="py-2 px-3 font-mono-nums font-bold text-indigo-600 dark:text-indigo-400 whitespace-nowrap">
-                          {v.voucherNumber}
-                        </td>
-                        <td className="py-2 px-3 text-start font-extrabold">{v.partyName}</td>
-                        <td className="py-2 px-3 text-start">
-                          <div className="font-semibold">{v.category}</div>
-                          {v.linkedExpenseId && (
-                            <span className="inline-block mt-0.5 text-[10px] font-bold text-emerald-700 dark:text-emerald-400">
-                              {t.vchLinkedBadge}
-                            </span>
-                          )}
-                        </td>
-                        <td className="py-2 px-3 tabular-nums font-extrabold text-rose-600 dark:text-rose-400 whitespace-nowrap">
-                          {Math.round(Number(v.amount || 0)).toLocaleString()} {t.currencyIqd}
-                        </td>
-                        <td className="py-2 px-3 tabular-nums text-[var(--theme-text-muted)] whitespace-nowrap">
-                          {v.voucherDate}
-                        </td>
-                        <td className="py-2 px-3 font-semibold">{v.recordedBy}</td>
-                        <td className="py-2 px-3 text-start max-w-[200px] truncate">
-                          {v.note || '—'}
-                        </td>
-                        <td className="py-2 px-3">
-                          <div className="inline-flex items-center gap-1.5">
-                            <button
-                              type="button"
-                              onClick={() =>
-                                onPrint({
-                                  kind: 'voucher_receipt',
-                                  lang: docLang,
-                                  brand,
-                                  voucher: v,
-                                })
-                              }
-                              title={t.vchReprintTooltip}
-                              className="btn-grad-info p-1.5 rounded-md"
-                              aria-label={t.vchReprintTooltip}
-                            >
-                              <Printer className="w-3.5 h-3.5" />
-                            </button>
-                            <button
-                              type="button"
-                              disabled={busy}
-                              onClick={() => void onDeleteVoucher(v.id, v.linkedExpenseId)}
-                              className="btn-grad-danger p-1.5 rounded-md"
-                              aria-label={t.delete}
-                            >
-                              <Trash2 className="w-3.5 h-3.5" />
-                            </button>
-                          </div>
+                  </thead>
+                  <tbody className="divide-y divide-[var(--theme-border-soft)]">
+                    {filteredVouchers.length === 0 ? (
+                      <tr>
+                        <td colSpan={8} className="py-8 text-[var(--theme-text-muted)]">
+                          {docI18n.t.vchNoVouchers}
                         </td>
                       </tr>
-                    ))
-                  )}
-                </tbody>
-              </table>
+                    ) : (
+                      filteredVouchers.map((v) => (
+                        <tr
+                          key={v.id}
+                          className="hover:bg-black/[0.02] dark:hover:bg-white/[0.03]"
+                        >
+                          <td className="py-2 px-3 font-mono-nums font-bold text-[var(--theme-accent-primary)] whitespace-nowrap">
+                            {v.voucherNumber}
+                          </td>
+                          <td className="py-2 px-3 text-start font-extrabold">{v.partyName}</td>
+                          <td className="py-2 px-3 text-start">
+                            <div className="font-semibold">{v.category}</div>
+                            {v.linkedExpenseId && (
+                              <span className="inline-block mt-0.5 text-[10px] font-bold text-emerald-700 dark:text-emerald-400">
+                                {docI18n.t.vchLinkedBadge}
+                              </span>
+                            )}
+                          </td>
+                          <td className="py-2 px-3 tabular-nums font-extrabold text-rose-600 dark:text-rose-400 whitespace-nowrap">
+                            {Math.round(Number(v.amount || 0)).toLocaleString()} {docI18n.t.currencyIqd}
+                          </td>
+                          <td className="py-2 px-3 tabular-nums text-[var(--theme-text-muted)] whitespace-nowrap">
+                            {v.voucherDate}
+                          </td>
+                          <td className="py-2 px-3 font-semibold">{v.recordedBy}</td>
+                          <td className="py-2 px-3 text-start max-w-[200px] truncate">
+                            {v.note || '—'}
+                          </td>
+                          <td className="py-2 px-3">
+                            <div className="inline-flex items-center gap-1.5">
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  onPrint({
+                                    kind: 'voucher_receipt',
+                                    lang: docLang,
+                                    brand,
+                                    voucher: v,
+                                  })
+                                }
+                                title={t.vchReprintTooltip}
+                                className="btn-grad-info p-1.5 rounded-md"
+                                aria-label={t.vchReprintTooltip}
+                              >
+                                <Printer className="w-3.5 h-3.5" />
+                              </button>
+                              <button
+                                type="button"
+                                disabled={busy}
+                                onClick={() => void onDeleteVoucher(v.id, v.linkedExpenseId)}
+                                className="btn-grad-danger p-1.5 rounded-md"
+                                aria-label={t.delete}
+                              >
+                                <Trash2 className="w-3.5 h-3.5" />
+                              </button>
+                            </div>
+                          </td>
+                        </tr>
+                      ))
+                    )}
+                  </tbody>
+                </table>
+              </div>
             </div>
           </div>
         </div>
@@ -572,7 +573,7 @@ export const VouchersModal: React.FC<VouchersModalProps> = ({
 
       {/* Off-screen PNG Capture Card */}
       <div className="fixed -left-[9999px] top-0 pointer-events-none" aria-hidden="true">
-        <div ref={captureRef} dir={docI18n.dir} className="report-capture-card space-y-3">
+        <div ref={captureRef} dir={docI18n.dir} lang={docLang} className="report-capture-card space-y-3">
           <UnifiedPrintHeader
             lang={docLang}
             brand={brand}

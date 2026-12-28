@@ -3,7 +3,6 @@ import {
   AlertTriangle,
   ArrowLeftRight,
   Bookmark,
-  Briefcase,
   Check,
   Printer,
   Receipt,
@@ -1430,7 +1429,7 @@ export const RoomDetailModal: React.FC<Props> = ({
             </div>
 
             <div className="p-3 sm:p-4 overflow-y-auto">
-              <div dir={docI18n.dir} className="invoice-capture-card">
+              <div dir={docI18n.dir} lang={docLang} className="invoice-capture-card">
                 <UnifiedPrintHeader
                   lang={docLang}
                   brand={brand}
@@ -1449,7 +1448,7 @@ export const RoomDetailModal: React.FC<Props> = ({
                   ))}
                 </div>
                 <div className="text-center border-t border-slate-200 mt-3 pt-2 text-[11px] text-slate-500 space-y-1">
-                  <ProgramIconImg brand={brand} className="program-footer-icon mx-auto" />
+                  <ProgramIconImg brand={brand} className="program-footer-icon mx-auto" showSupportPhone />
                   <div>
                     {new Date().toLocaleDateString(docI18n.dateLocale)} -{' '}
                     {new Date().toLocaleTimeString(docI18n.dateLocale, {
@@ -1567,7 +1566,7 @@ export const RoomDetailModal: React.FC<Props> = ({
             className="w-full max-w-sm rounded-[18px] bg-[var(--app-surface)] text-[var(--theme-text-main)] border border-[var(--theme-border-soft)] overflow-hidden shadow-2xl"
             onClick={(e) => e.stopPropagation()}
           >
-            <div className="flex items-center justify-between px-5 py-4 bg-[#0f172a] text-white">
+            <div className="flex items-center justify-between px-5 py-4 [background:var(--theme-banner-grad)] text-white">
               <div className="flex items-center gap-2 font-bold text-sm">
                 <Receipt className="w-4 h-4 text-emerald-400" />
                 <span>{t.rmExtendPayTitle}</span>
@@ -1630,7 +1629,7 @@ export const RoomDetailModal: React.FC<Props> = ({
             onSubmit={handleConfirmActor}
             className="w-full max-w-sm rounded-[18px] bg-[var(--app-surface)] text-[var(--theme-text-main)] border border-[var(--theme-border-soft)] overflow-hidden shadow-2xl"
           >
-            <div className="flex items-center justify-between px-5 py-4 bg-[#0f172a] text-white">
+            <div className="flex items-center justify-between px-5 py-4 [background:var(--theme-banner-grad)] text-white">
               <div className="flex items-center gap-2 font-bold text-sm">
                 <ShieldCheck className="w-4 h-4 text-sky-400" />
                 <span>{t.rmVerifyHeading}</span>
@@ -1833,7 +1832,7 @@ export const RoomDetailModal: React.FC<Props> = ({
             </div>
 
             <div className="p-3 sm:p-4 overflow-y-auto">
-              <div dir={docI18n.dir} className="invoice-capture-card">
+              <div dir={docI18n.dir} lang={docLang} className="invoice-capture-card">
                 <UnifiedPrintHeader
                   lang={docLang}
                   brand={brand}
@@ -1852,7 +1851,7 @@ export const RoomDetailModal: React.FC<Props> = ({
                   ))}
                 </div>
                 <div className="text-center border-t border-slate-200 mt-3 pt-2 text-[11px] text-slate-500 space-y-1">
-                  <ProgramIconImg brand={brand} className="program-footer-icon mx-auto" />
+                  <ProgramIconImg brand={brand} className="program-footer-icon mx-auto" showSupportPhone />
                   <div>
                     {new Date().toLocaleDateString(docI18n.dateLocale)} -{' '}
                     {new Date().toLocaleTimeString(docI18n.dateLocale, {

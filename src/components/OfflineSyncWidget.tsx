@@ -146,7 +146,7 @@ export const OfflineSyncWidget: React.FC = () => {
             className="w-full max-w-lg rounded-[18px] bg-[var(--app-surface)] text-[var(--theme-text-main)] border border-[var(--theme-border-soft)] shadow-2xl overflow-hidden"
             onClick={(e) => e.stopPropagation()}
           >
-            <div className="flex items-center justify-between px-5 py-3.5 bg-[#0f172a] text-white">
+            <div className="flex items-center justify-between px-5 py-3.5 [background:var(--theme-banner-grad)] text-white">
               <h5 className="font-bold text-sm mb-0 flex items-center gap-2">
                 {statusMeta.icon}
                 <span>{t.syncModalTitle}</span>
@@ -195,7 +195,7 @@ export const OfflineSyncWidget: React.FC = () => {
               </div>
 
               {sync.operations.filter((o) => o.status !== 'synced').length === 0 ? (
-                <div className="rounded-xl border border-emerald-500/30 bg-emerald-500/10 p-3 text-center font-bold text-emerald-700">
+                <div className="rounded-xl border border-emerald-500/30 bg-emerald-500/10 p-3 text-center font-bold text-emerald-700 dark:text-emerald-300">
                   {t.syncNoPendingMsg}
                 </div>
               ) : (
@@ -239,13 +239,13 @@ export const OfflineSyncWidget: React.FC = () => {
                           </div>
 
                           {(op.conflictReason || op.lastError) && (
-                            <div className="text-[11px] font-semibold text-red-700 bg-red-500/10 rounded-lg p-2">
+                            <div className="text-[11px] font-semibold text-rose-700 dark:text-rose-300 bg-rose-500/10 rounded-lg p-2">
                               {op.conflictReason || op.lastError}
                             </div>
                           )}
 
                           {isConflict && op.serverSnapshot && (
-                            <div className="grid grid-cols-1 gap-1.5 text-[10px] bg-black/5 rounded-lg p-2">
+                            <div className="grid grid-cols-1 gap-1.5 text-[10px] bg-[var(--app-surface-subtle)] rounded-lg p-2">
                               <div>
                                 <span className="font-bold">{t.syncServerDataLabel} </span>
                                 {op.serverSnapshot.roomNumber} ({op.serverSnapshot.status})
@@ -271,7 +271,7 @@ export const OfflineSyncWidget: React.FC = () => {
                               type="button"
                               disabled={busyId === op.id}
                               onClick={() => handleKeepServer(op)}
-                              className="rounded-lg border border-red-400/50 bg-white/80 text-red-700 px-2.5 py-1 text-[10px] font-bold inline-flex items-center gap-1 cursor-pointer"
+                              className="rounded-lg border border-rose-500/45 bg-[var(--app-surface)] text-rose-600 dark:text-rose-400 px-2.5 py-1 text-[10px] font-bold inline-flex items-center gap-1 cursor-pointer"
                             >
                               <Trash2 className="w-3 h-3" />
                               <span>{isConflict ? t.syncKeepServerBtn : t.syncDiscardBtn}</span>

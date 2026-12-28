@@ -1,1065 +1,591 @@
-import React, { useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
+  AlertCircle,
   ArrowLeft,
-  ArrowLeftRight,
   ArrowRight,
-  BellRing,
-  Bookmark,
-  Briefcase,
-  Calendar,
+  BookOpen,
+  Building2,
+  CalendarClock,
   CheckCircle2,
-  ChevronDown,
-  ChevronUp,
-  Clock,
   CloudOff,
-  DoorOpen,
-  FileSpreadsheet,
-  KeyRound,
-  Layers,
-  LayoutGrid,
-  Phone,
-  Printer,
-  Receipt,
-  RefreshCw,
+  Compass,
+  FileText,
+  Globe,
+  Hotel,
+  ListChecks,
+  Menu,
+  MessageSquareText,
   Search,
-  Sparkles,
-  UserCheck,
-  UserMinus,
+  Settings,
   Users,
-  Wifi,
-  Wrench,
+  UsersRound,
+  X,
+  ZoomIn,
 } from 'lucide-react';
-import { type AppLanguage, useI18n } from '../lib/i18n';
-
-export const SETUP_SHOWCASE_STORAGE_KEY = 'rtm_setup_showcase_seen_v1';
-
-type FeatureKey =
-  | 'rooms'
-  | 'bookings'
-  | 'guests'
-  | 'floors'
-  | 'services'
-  | 'groups'
-  | 'transfers'
-  | 'reports'
-  | 'expenses'
-  | 'offline';
-
-interface ShowcaseLocale {
-  title: string;
-  subtitle: string;
-  skip: string;
-  prev: string;
-  next: string;
-  startSetup: string;
-  demoHotel: string;
-  demoGuest1: string;
-  demoGuest2: string;
-  demoCompany: string;
-  floor1: string;
-  floor2: string;
-  floor3: string;
-  roomLabel: string;
-  nightsLabel: string;
-  passLabel: string;
-  balanceLabel: string;
-  reqCleanLabel: string;
-  transferGuestBtn: string;
-  transferResBtn: string;
-  groupCheckoutBtn: string;
-  roomsCountSuffix: string;
-  invoiceTitle: string;
-  itemStay: string;
-  itemPenalty: string;
-  itemTotal: string;
-  printBtn: string;
-  excelBtn: string;
-  exp1: string;
-  exp2: string;
-  exp3: string;
-  incomeLabel: string;
-  expensesLabel: string;
-  netLabel: string;
-  offlineBadge: string;
-  autoSyncLabel: string;
-  queuedOp1: string;
-  queuedOp2: string;
-  queuedOp3: string;
-  syncedLabel: string;
-  dueTodayLabel: string;
-  currency: string;
-  features: Array<{
-    key: FeatureKey;
-    title: string;
-    desc: string;
-  }>;
-}
-
-const SHOWCASE_COPY: Record<AppLanguage, ShowcaseLocale> = {
-  ar: {
-    title: 'اكتشف إمكانيات نظام RTM',
-    subtitle: 'كل ما تحتاجه لإدارة فندقك من مكان واحد',
-    skip: 'تخطي',
-    prev: 'السابق',
-    next: 'التالي',
-    startSetup: 'البدء بإعداد الفندق',
-    demoHotel: 'فندق النخيل',
-    demoGuest1: 'أحمد سامي',
-    demoGuest2: 'سارة علي',
-    demoCompany: 'شركة دجلة للسياحة',
-    floor1: 'الطابق الأول',
-    floor2: 'الطابق الثاني',
-    floor3: 'الطابق الثالث',
-    roomLabel: 'غرفة',
-    nightsLabel: 'ليالٍ',
-    passLabel: 'رمز النزيل',
-    balanceLabel: 'المتبقي',
-    reqCleanLabel: 'طلب تنظيف',
-    transferGuestBtn: 'نقل نزيل',
-    transferResBtn: 'نقل حجز',
-    groupCheckoutBtn: 'إخلاء كروب',
-    roomsCountSuffix: 'غرف',
-    invoiceTitle: 'فاتورة إقامة',
-    itemStay: 'إقامة 3 ليالٍ',
-    itemPenalty: 'غرامات / خصم',
-    itemTotal: 'الإجمالي',
-    printBtn: 'طباعة',
-    excelBtn: 'Excel',
-    exp1: 'كهرباء ومولد',
-    exp2: 'مواد تنظيف',
-    exp3: 'ضيافة واستقبال',
-    incomeLabel: 'الإيرادات',
-    expensesLabel: 'المصاريف',
-    netLabel: 'الصافي',
-    offlineBadge: 'دون اتصال',
-    autoSyncLabel: 'مزامنة تلقائية عند عودة الإنترنت',
-    queuedOp1: 'تسكين غرفة 102',
-    queuedOp2: 'تسجيل مصروف يومي',
-    queuedOp3: 'تحديث حالة التنظيف',
-    syncedLabel: 'تمت المزامنة',
-    dueTodayLabel: 'مستحقة اليوم',
-    currency: 'د.ع',
-    features: [
-      {
-        key: 'rooms',
-        title: 'إدارة الغرف',
-        desc: 'عرض جميع الغرف وتنظيمها ومتابعة حالاتها من واجهة واحدة.',
-      },
-      {
-        key: 'bookings',
-        title: 'إدارة الحجوزات',
-        desc: 'تسجيل الحجوزات ومتابعتها وإدارة مواعيد الوصول والمغادرة.',
-      },
-      {
-        key: 'guests',
-        title: 'إدارة النزلاء',
-        desc: 'تسجيل بيانات النزلاء والبحث عنهم والوصول إلى سجلاتهم بسهولة.',
-      },
-      {
-        key: 'floors',
-        title: 'إدارة الطوابق',
-        desc: 'تنظيم الغرف حسب الطوابق والوصول السريع إلى غرف كل طابق.',
-      },
-      {
-        key: 'services',
-        title: 'خدمات الغرف',
-        desc: 'متابعة طلبات الخدمات وحالات التنظيف والصيانة.',
-      },
-      {
-        key: 'groups',
-        title: 'إدارة الكروبات والشركات',
-        desc: 'تنظيم المجموعات السياحية والحجوزات الجماعية وإدارة عمليات الإخلاء.',
-      },
-      {
-        key: 'transfers',
-        title: 'نقل النزلاء والحجوزات',
-        desc: 'إمكانية نقل النزيل أو الحجز بين الغرف بسهولة.',
-      },
-      {
-        key: 'reports',
-        title: 'التقارير والفواتير',
-        desc: 'إصدار التقارير وطباعة الفواتير ومتابعة العمليات.',
-      },
-      {
-        key: 'expenses',
-        title: 'إدارة المصاريف',
-        desc: 'تسجيل المصاريف اليومية ومتابعة الحالة المالية للفندق.',
-      },
-      {
-        key: 'offline',
-        title: 'العمل دون إنترنت',
-        desc: 'إمكانية مواصلة العمليات المدعومة دون اتصال، مع المزامنة التلقائية عند عودة الإنترنت.',
-      },
-    ],
-  },
-  en: {
-    title: 'Discover RTM System Features',
-    subtitle: 'Everything you need to manage your hotel from one place',
-    skip: 'Skip',
-    prev: 'Previous',
-    next: 'Next',
-    startSetup: 'Start Hotel Setup',
-    demoHotel: 'Palm Hotel',
-    demoGuest1: 'Ahmed Sami',
-    demoGuest2: 'Sara Ali',
-    demoCompany: 'Tigris Travel Co.',
-    floor1: 'Floor 1',
-    floor2: 'Floor 2',
-    floor3: 'Floor 3',
-    roomLabel: 'Room',
-    nightsLabel: 'nights',
-    passLabel: 'Guest Code',
-    balanceLabel: 'Remaining',
-    reqCleanLabel: 'Cleaning request',
-    transferGuestBtn: 'Transfer Guest',
-    transferResBtn: 'Transfer Booking',
-    groupCheckoutBtn: 'Group Checkout',
-    roomsCountSuffix: 'rooms',
-    invoiceTitle: 'Stay Invoice',
-    itemStay: '3-Night Stay',
-    itemPenalty: 'Fines / Discount',
-    itemTotal: 'Total',
-    printBtn: 'Print',
-    excelBtn: 'Excel',
-    exp1: 'Electricity & Generator',
-    exp2: 'Cleaning Supplies',
-    exp3: 'Reception Hospitality',
-    incomeLabel: 'Revenue',
-    expensesLabel: 'Expenses',
-    netLabel: 'Net',
-    offlineBadge: 'Offline Mode',
-    autoSyncLabel: 'Auto-sync when connection returns',
-    queuedOp1: 'Check-in Room 102',
-    queuedOp2: 'Daily expense logged',
-    queuedOp3: 'Cleaning status updated',
-    syncedLabel: 'Synced',
-    dueTodayLabel: 'Due Today',
-    currency: 'IQD',
-    features: [
-      {
-        key: 'rooms',
-        title: 'Room Management',
-        desc: 'View, organize, and track all room statuses from one unified interface.',
-      },
-      {
-        key: 'bookings',
-        title: 'Reservation Management',
-        desc: 'Record reservations, track check-in and check-out dates effortlessly.',
-      },
-      {
-        key: 'guests',
-        title: 'Guest Management',
-        desc: 'Store guest details, search quickly, and access records anytime.',
-      },
-      {
-        key: 'floors',
-        title: 'Floor Management',
-        desc: 'Group rooms by floor for instant access to any floor.',
-      },
-      {
-        key: 'services',
-        title: 'Room Services',
-        desc: 'Track guest service requests, housekeeping, and maintenance tasks.',
-      },
-      {
-        key: 'groups',
-        title: 'Groups & Companies',
-        desc: 'Organize tour groups, corporate bookings, and bulk checkouts.',
-      },
-      {
-        key: 'transfers',
-        title: 'Guest & Booking Transfers',
-        desc: 'Move guests or reservations between rooms in seconds.',
-      },
-      {
-        key: 'reports',
-        title: 'Reports & Invoices',
-        desc: 'Generate reports, print invoices, and monitor hotel operations.',
-      },
-      {
-        key: 'expenses',
-        title: 'Expense Tracking',
-        desc: 'Record daily expenses and monitor your hotel financial summary.',
-      },
-      {
-        key: 'offline',
-        title: 'Offline Operation',
-        desc: 'Continue supported tasks offline with automatic sync when back online.',
-      },
-    ],
-  },
-  ckb: {
-    title: 'تواناکانی سیستەمی RTM بناسە',
-    subtitle: 'هەموو ئەوەی بۆ بەڕێوەبردنی هۆتێلەکەت پێویستتە لە یەک شوێن',
-    skip: 'پەڕاندن',
-    prev: 'پێشوو',
-    next: 'دواتر',
-    startSetup: 'دەستپێکردنی ڕێکخستنی هۆتێل',
-    demoHotel: 'هۆتێلی نەخیل',
-    demoGuest1: 'ئەحمەد سامی',
-    demoGuest2: 'سارا عەلی',
-    demoCompany: 'کۆمپانیای دیجلە',
-    floor1: 'نهۆمی یەکەم',
-    floor2: 'نهۆمی دووەم',
-    floor3: 'نهۆمی سێیەم',
-    roomLabel: 'ژوور',
-    nightsLabel: 'شەو',
-    passLabel: 'کۆدی میوان',
-    balanceLabel: 'ماوە',
-    reqCleanLabel: 'داواکاری پاککردنەوە',
-    transferGuestBtn: 'گواستنەوەی میوان',
-    transferResBtn: 'گواستنەوەی حجز',
-    groupCheckoutBtn: 'دەرکردنی گروپ',
-    roomsCountSuffix: 'ژوور',
-    invoiceTitle: 'وەسڵی مانەوە',
-    itemStay: 'مانەوەی ٣ شەو',
-    itemPenalty: 'سزا / داشکاندن',
-    itemTotal: 'کۆی گشتی',
-    printBtn: 'چاپکردن',
-    excelBtn: 'Excel',
-    exp1: 'کارەبا و مۆلیدە',
-    exp2: 'کەرەستەی پاککردنەوە',
-    exp3: 'میوانداری پێشوازی',
-    incomeLabel: 'داهات',
-    expensesLabel: 'خەرجییەکان',
-    netLabel: 'پوختە',
-    offlineBadge: 'بێ ئینتەرنێت',
-    autoSyncLabel: 'هاوکاتکردنی خۆکار لە کاتی گەڕانەوەی ئینتەرنێت',
-    queuedOp1: 'تۆمارکردنی ژووری 102',
-    queuedOp2: 'تۆمارکردنی خەرجی ڕۆژانە',
-    queuedOp3: 'نوێکردنەوەی باری پاککردنەوە',
-    syncedLabel: 'هاوکاتکرا',
-    dueTodayLabel: 'ئەمڕۆ کۆتایی دێت',
-    currency: 'د.ع',
-    features: [
-      {
-        key: 'rooms',
-        title: 'بەڕێوەبردنی ژوورەکان',
-        desc: 'بینینی هەموو ژوورەکان و بەدواداچوونی بارودۆخیان لە یەک ڕووکاردا.',
-      },
-      {
-        key: 'bookings',
-        title: 'بەڕێوەبردنی حجزەکان',
-        desc: 'تۆمارکردنی حجز و بەدواداچوونی کاتی هاتن و ڕۆیشتن.',
-      },
-      {
-        key: 'guests',
-        title: 'بەڕێوەبردنی میوانان',
-        desc: 'تۆمارکردنی زانیاری میوانان و گەڕان و گەیشتن بە تۆمارەکان بە ئاسانی.',
-      },
-      {
-        key: 'floors',
-        title: 'بەڕێوەبردنی نهۆمەکان',
-        desc: 'ڕێکخستنی ژوورەکان بەپێی نهۆم و گەیشتنی خێرا بۆ هەر نهۆمێک.',
-      },
-      {
-        key: 'services',
-        title: 'خزمەتگوزاری ژوورەکان',
-        desc: 'بەدواداچوونی داواکارییەکانی خزمەتگوزاری و پاککردنەوە و چاککردنەوە.',
-      },
-      {
-        key: 'groups',
-        title: 'گروپ و کۆمپانیاکان',
-        desc: 'ڕێکخستنی گروپە گەشتیارییەکان و حجزی بەکۆمەڵ و دەرکردنیان.',
-      },
-      {
-        key: 'transfers',
-        title: 'گواستنەوەی میوان و حجز',
-        desc: 'گواستنەوەی میوان یان حجز لە نێوان ژوورەکاندا بە ئاسانی.',
-      },
-      {
-        key: 'reports',
-        title: 'ڕاپۆرت و وەسڵەکان',
-        desc: 'دەرکردنی ڕاپۆرت و چاپکردنی وەسڵ و بەدواداچوونی کارەکان.',
-      },
-      {
-        key: 'expenses',
-        title: 'بەڕێوەبردنی خەرجییەکان',
-        desc: 'تۆمارکردنی خەرجییە ڕۆژانەکان و بەدواداچوونی باری دارایی هۆتێل.',
-      },
-      {
-        key: 'offline',
-        title: 'کارکردن بەبێ ئینتەرنێت',
-        desc: 'بەردەوامبوون لە کارە پشتگیریکراوەکان و هاوکاتکردنی خۆکار لەگەڵ گەڕانەوەی هێڵ.',
-      },
-    ],
-  },
-  kmr: {
-    title: 'شیانێن سیستەمێ RTM بناسە',
-    subtitle: 'هەمی تشتێ بۆ ڕێڤەبرنا هوتێلا تە پێدڤی ل ئێک جهـ',
-    skip: 'دەربازکرن',
-    prev: 'بەری',
-    next: 'پاش',
-    startSetup: 'دەستپێکرنا ڕێکخستنا هوتێلێ',
-    demoHotel: 'هوتێلا نەخیل',
-    demoGuest1: 'ئەحمەد سامی',
-    demoGuest2: 'سارا عەلی',
-    demoCompany: 'کۆمپانیا دیجلە',
-    floor1: 'قاتێ ئێکێ',
-    floor2: 'قاتێ دووێ',
-    floor3: 'قاتێ سێیێ',
-    roomLabel: 'ژوور',
-    nightsLabel: 'شەڤ',
-    passLabel: 'کۆدێ مێهڤانی',
-    balanceLabel: 'مائی',
-    reqCleanLabel: 'داخوازیا پاقژکرنێ',
-    transferGuestBtn: 'ڤەگوهاستنا مێهڤانی',
-    transferResBtn: 'ڤەگوهاستنا حجزی',
-    groupCheckoutBtn: 'دەرئێخستنا گروپی',
-    roomsCountSuffix: 'ژوور',
-    invoiceTitle: 'پسوولەیا مانێ',
-    itemStay: 'مانا ٣ شەڤان',
-    itemPenalty: 'سزا / داشکاندن',
-    itemTotal: 'سەرجەم',
-    printBtn: 'چاپکرن',
-    excelBtn: 'Excel',
-    exp1: 'کارەب و مۆلیدە',
-    exp2: 'کەرەستێن پاقژکرنێ',
-    exp3: 'پێشوازی و مێهڤانداری',
-    incomeLabel: 'داهات',
-    expensesLabel: 'خەرجی',
-    netLabel: 'پاقژ',
-    offlineBadge: 'بێ ئینتەرنێت',
-    autoSyncLabel: 'هەڤگرتنا خۆکار دەمێ هێڵ دزڤڕیت',
-    queuedOp1: 'تۆمارکرنا ژوور 102',
-    queuedOp2: 'تۆمارکرنا خەرجیا ڕۆژانە',
-    queuedOp3: 'نووکرنا ڕەوشا پاقژکرنێ',
-    syncedLabel: 'هەڤگرتی',
-    dueTodayLabel: 'ئەڤرۆ دووماهی',
-    currency: 'د.ع',
-    features: [
-      {
-        key: 'rooms',
-        title: 'ڕێڤەبرنا ژووران',
-        desc: 'دیتنا هەمی ژووران و ڕێکخستن و دویڤچوونا ڕەوشا وان ل ئێک جهی.',
-      },
-      {
-        key: 'bookings',
-        title: 'ڕێڤەبرنا حجزان',
-        desc: 'تۆمارکرن و دویڤچوونا حجزان و ڕێکەفتێن هاتن و دەرکەفتنێ.',
-      },
-      {
-        key: 'guests',
-        title: 'ڕێڤەبرنا مێهڤانان',
-        desc: 'تۆمارکرنا پێزانینێن مێهڤانان و لێگەڕیان و گەهشتن ب تۆمارێن وان ب ساناهی.',
-      },
-      {
-        key: 'floors',
-        title: 'ڕێڤەبرنا قاتان',
-        desc: 'ڕێکخستنا ژووران ب قاتان و گەهشتنا ب لەز بۆ هەر قاتەکێ.',
-      },
-      {
-        key: 'services',
-        title: 'خزمەتگوزاریا ژووران',
-        desc: 'دویڤچوونا داخوازێن خزمەتگوزاری و پاقژکرن و چاککرنێ.',
-      },
-      {
-        key: 'groups',
-        title: 'گروپ و کۆمپانی',
-        desc: 'ڕێکخستنا گروپێن گەشتیاری و حجزێن ب کۆم و دەرئێخستن.',
-      },
-      {
-        key: 'transfers',
-        title: 'ڤەگوهاستنا مێهڤان و حجزان',
-        desc: 'ڤەگوهاستنا مێهڤانی یان حجزی د ناڤبەرا ژووران دا ب ساناهی.',
-      },
-      {
-        key: 'reports',
-        title: 'ڕاپۆرت و پسوولە',
-        desc: 'دەرئێخستنا ڕاپۆرتان و چاپکرنا پسوولەیان و دویڤچوونا کاران.',
-      },
-      {
-        key: 'expenses',
-        title: 'ڕێڤەبرنا خەرجیان',
-        desc: 'تۆمارکرنا خەرجیێن ڕۆژانە و دویڤچوونا ڕەوشا دارایی یا هوتێلێ.',
-      },
-      {
-        key: 'offline',
-        title: 'کارکرن بێ ئینتەرنێت',
-        desc: 'بەردەوامبوون د کارێن پشتەڤانیکری دا بێ هێڵ، دگەل هەڤگرتنا خۆکار.',
-      },
-    ],
-  },
-};
-
-const FEATURE_ICONS: Record<FeatureKey, React.ReactNode> = {
-  rooms: <LayoutGrid className="w-5 h-5" />,
-  bookings: <Bookmark className="w-5 h-5" />,
-  guests: <Users className="w-5 h-5" />,
-  floors: <Layers className="w-5 h-5" />,
-  services: <Sparkles className="w-5 h-5" />,
-  groups: <Briefcase className="w-5 h-5" />,
-  transfers: <ArrowLeftRight className="w-5 h-5" />,
-  reports: <Printer className="w-5 h-5" />,
-  expenses: <Receipt className="w-5 h-5" />,
-  offline: <CloudOff className="w-5 h-5" />,
-};
+import {
+  GUIDE_LOCALES,
+  GUIDE_SECTIONS_META,
+  GUIDE_SHOT_ASSETS,
+  resolveInitialGuideLang,
+  type GuideLang,
+  type GuideSectionId,
+  type GuideShotId,
+} from '../lib/guideContent';
+import { useI18n } from '../lib/i18n';
+import { PROGRAM_ICON_URL } from '../lib/utils';
 
 interface HotelSetupShowcaseProps {
   onComplete: () => void;
+  mode?: 'setup' | 'overlay';
 }
 
-export const HotelSetupShowcase: React.FC<HotelSetupShowcaseProps> = ({ onComplete }) => {
-  const { lang, isRtl, trStatus, trType } = useI18n();
-  const copy = SHOWCASE_COPY[lang];
-  const [step, setStep] = useState(0);
+const GUIDE_LANG_OPTIONS: Array<{ id: GuideLang; label: string }> = [
+  { id: 'ar', label: 'العربية' },
+  { id: 'ckb', label: 'سۆرانی' },
+  { id: 'kmr', label: 'بادینی' },
+  { id: 'en', label: 'English' },
+];
 
-  const total = copy.features.length;
-  const activeFeature = copy.features[step];
-  const isLast = step === total - 1;
-  const progressPct = Math.round(((step + 1) / total) * 100);
+const SECTION_ICONS: Record<GuideSectionId, React.ComponentType<{ className?: string }>> = {
+  setup: Building2,
+  rooms: Hotel,
+  guests: Users,
+  bookings: CalendarClock,
+  groups: UsersRound,
+  services: MessageSquareText,
+  reports: FileText,
+  admin: Settings,
+  offline: CloudOff,
+};
+
+const PROGRESS_WIDTH_CLASSES = [
+  'w-[11%]',
+  'w-[22%]',
+  'w-[33%]',
+  'w-[44%]',
+  'w-[56%]',
+  'w-[67%]',
+  'w-[78%]',
+  'w-[89%]',
+  'w-full',
+];
+
+export const HotelSetupShowcase: React.FC<HotelSetupShowcaseProps> = ({
+  onComplete,
+  mode = 'setup',
+}) => {
+  const { lang: appLang } = useI18n();
+  const [guideLang, setGuideLang] = useState<GuideLang>(() => resolveInitialGuideLang(appLang));
+  const [activeIndex, setActiveIndex] = useState(0);
+  const [selectedShots, setSelectedShots] = useState<Record<string, GuideShotId>>({});
+  const [searchTerm, setSearchTerm] = useState('');
+  const [mobileIndexOpen, setMobileIndexOpen] = useState(false);
+  const [zoomShotId, setZoomShotId] = useState<GuideShotId | null>(null);
+  const touchStartX = useRef<number | null>(null);
+
+  const bundle = GUIDE_LOCALES[guideLang];
+  const isRtl = bundle.dir === 'rtl';
+  const isKurdish = guideLang === 'ckb' || guideLang === 'kmr';
+  const isOverlay = mode === 'overlay';
+  const total = GUIDE_SECTIONS_META.length;
+  const activeMeta = GUIDE_SECTIONS_META[activeIndex];
+  const activeText = bundle.sections[activeMeta.id];
+  const ActiveIcon = SECTION_ICONS[activeMeta.id];
+  const isLast = activeIndex === total - 1;
+
+  const activeShotId: GuideShotId =
+    selectedShots[activeMeta.id] && activeMeta.shots.includes(selectedShots[activeMeta.id])
+      ? selectedShots[activeMeta.id]
+      : activeMeta.shots[0];
+  const activeShot = GUIDE_SHOT_ASSETS[activeShotId];
+
+  const normalizedQuery = searchTerm.trim().toLowerCase();
+  const filteredSections = useMemo(() => {
+    if (!normalizedQuery) return GUIDE_SECTIONS_META;
+    return GUIDE_SECTIONS_META.filter((meta) => {
+      const s = bundle.sections[meta.id];
+      const hay = [
+        meta.chapter,
+        s.title,
+        s.shortTitle,
+        s.purpose,
+        s.howToUse,
+        ...s.steps,
+        ...(s.notes || []),
+      ]
+        .join(' ')
+        .toLowerCase();
+      return hay.includes(normalizedQuery);
+    });
+  }, [bundle, normalizedQuery]);
+
+  const goToIndex = useCallback(
+    (idx: number) => {
+      const clamped = Math.max(0, Math.min(total - 1, idx));
+      setActiveIndex(clamped);
+      setMobileIndexOpen(false);
+    },
+    [total]
+  );
+
+  const handleNext = useCallback(() => {
+    if (activeIndex < total - 1) goToIndex(activeIndex + 1);
+  }, [activeIndex, goToIndex, total]);
+
+  const handlePrev = useCallback(() => {
+    if (activeIndex > 0) goToIndex(activeIndex - 1);
+  }, [activeIndex, goToIndex]);
 
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
+      const tag = (e.target as HTMLElement | null)?.tagName;
+      if (e.key === 'Escape') {
+        if (zoomShotId) {
+          setZoomShotId(null);
+        } else if (isOverlay) {
+          onComplete();
+        }
+        return;
+      }
+      if (tag === 'INPUT' || tag === 'TEXTAREA' || zoomShotId) return;
       if (e.key === 'ArrowRight') {
-        setStep((prev) => (isRtl ? Math.max(0, prev - 1) : Math.min(total - 1, prev + 1)));
+        if (isRtl) handlePrev();
+        else handleNext();
       } else if (e.key === 'ArrowLeft') {
-        setStep((prev) => (isRtl ? Math.min(total - 1, prev + 1) : Math.max(0, prev - 1)));
+        if (isRtl) handleNext();
+        else handlePrev();
       }
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [isRtl, total]);
+  }, [handleNext, handlePrev, isOverlay, isRtl, onComplete, zoomShotId]);
 
-  const renderPreview = (key: FeatureKey) => {
-    switch (key) {
-      case 'rooms':
-        return (
-          <div className="space-y-2.5 w-full">
-            <div className="flex flex-wrap items-center gap-1.5">
-              {[
-                { dot: 'bg-emerald-500', label: trStatus('متاحة'), val: 12 },
-                { dot: 'bg-rose-500', label: trStatus('مشغولة'), val: 6 },
-                { dot: 'bg-amber-400', label: trStatus('محجوزة'), val: 2 },
-                { dot: 'bg-sky-500', label: trStatus('تحت التنظيف'), val: 1 },
-              ].map((s) => (
-                <span
-                  key={s.label}
-                  className="inline-flex items-center gap-1 px-2 py-0.5 rounded-lg border border-[var(--theme-border-soft)] bg-[var(--app-surface)] text-[10px] font-bold"
-                >
-                  <span className={`w-1.5 h-1.5 rounded-full ${s.dot}`} />
-                  <span>{s.label}</span>
-                  <span className="font-extrabold tabular-nums">{s.val}</span>
-                </span>
-              ))}
-            </div>
-            <div className="grid grid-cols-2 gap-2">
-              <div className="room-card p-2.5 text-start">
-                <div className="flex items-center justify-between gap-1 mb-1">
-                  <span className="font-extrabold text-xs tabular-nums">
-                    {copy.roomLabel} 101
-                  </span>
-                  <span className="px-1.5 py-0.5 rounded bg-emerald-600 text-white text-[9px] font-extrabold">
-                    {trStatus('متاحة')}
-                  </span>
-                </div>
-                <div className="text-[10px] text-[var(--theme-text-muted)]">{trType('مزدوجة')}</div>
-              </div>
-              <div className="room-card occupied p-2.5 text-start">
-                <div className="flex items-center justify-between gap-1 mb-1">
-                  <span className="font-extrabold text-xs tabular-nums">
-                    {copy.roomLabel} 102
-                  </span>
-                  <span className="px-1.5 py-0.5 rounded bg-rose-600 text-white text-[9px] font-extrabold">
-                    {trStatus('مشغولة')}
-                  </span>
-                </div>
-                <div className="text-[10px] font-bold truncate">{copy.demoGuest1}</div>
-              </div>
-              <div className="room-card reserved p-2.5 text-start">
-                <div className="flex items-center justify-between gap-1 mb-1">
-                  <span className="font-extrabold text-xs tabular-nums">
-                    {copy.roomLabel} 103
-                  </span>
-                  <span className="px-1.5 py-0.5 rounded bg-amber-400 text-slate-950 text-[9px] font-extrabold">
-                    {trStatus('محجوزة')}
-                  </span>
-                </div>
-                <div className="text-[10px] text-[var(--theme-text-muted)] truncate">
-                  {copy.demoGuest2}
-                </div>
-              </div>
-              <div className="room-card cleaning p-2.5 text-start">
-                <div className="flex items-center justify-between gap-1 mb-1">
-                  <span className="font-extrabold text-xs tabular-nums">
-                    {copy.roomLabel} 104
-                  </span>
-                  <span className="px-1.5 py-0.5 rounded bg-sky-600 text-white text-[9px] font-extrabold">
-                    {trStatus('تحت التنظيف')}
-                  </span>
-                </div>
-                <div className="text-[10px] text-[var(--theme-text-muted)]">{trType('مفردة')}</div>
-              </div>
-            </div>
-          </div>
-        );
+  const onTouchStart = (e: React.TouchEvent) => {
+    touchStartX.current = e.touches[0]?.clientX ?? null;
+  };
 
-      case 'bookings':
-        return (
-          <div className="space-y-2.5 w-full">
-            <div className="room-card reserved p-3 space-y-2 text-start">
-              <div className="flex items-center justify-between gap-2">
-                <div className="flex items-center gap-1.5 font-extrabold text-sm tabular-nums">
-                  <Bookmark className="w-4 h-4 text-amber-500" />
-                  <span>{copy.roomLabel} 204</span>
-                </div>
-                <span className="px-2 py-0.5 rounded-md bg-amber-400 text-slate-950 text-[10px] font-extrabold">
-                  {trStatus('محجوزة')}
-                </span>
-              </div>
-              <div className="text-xs font-extrabold">{copy.demoGuest2}</div>
-              <div className="hotel-subtle-box p-2 flex items-center justify-between gap-2 text-[11px] font-bold tabular-nums">
-                <span className="inline-flex items-center gap-1">
-                  <Calendar className="w-3.5 h-3.5 text-[var(--theme-accent-primary)]" />
-                  2026-05-10 {isRtl ? '←' : '→'} 2026-05-14
-                </span>
-                <span className="text-[var(--theme-text-muted)]">4 {copy.nightsLabel}</span>
-              </div>
-            </div>
-            <div className="hotel-subtle-box p-2.5 flex items-center justify-between text-xs">
-              <span className="inline-flex items-center gap-1.5 font-bold">
-                <Clock className="w-3.5 h-3.5 text-amber-500" />
-                {copy.roomLabel} 105
-              </span>
-              <span className="due-checkout-pill is-today">
-                <span>{copy.dueTodayLabel}</span>
-              </span>
-            </div>
-          </div>
-        );
-
-      case 'guests':
-        return (
-          <div className="space-y-2.5 w-full">
-            <div className="relative">
-              <Search className="w-3.5 h-3.5 text-[var(--theme-text-muted)] absolute start-2.5 top-1/2 -translate-y-1/2" />
-              <div className="hotel-input w-full ps-8 pe-3 py-1.5 text-xs font-semibold truncate">
-                {copy.demoGuest1}
-              </div>
-            </div>
-            <div className="card-custom p-3 space-y-2 text-start">
-              <div className="flex items-center justify-between gap-2">
-                <div className="flex items-center gap-2 min-w-0">
-                  <span className="w-8 h-8 rounded-xl bg-[var(--theme-accent-primary)]/15 text-[var(--theme-accent-primary)] flex items-center justify-center shrink-0">
-                    <UserCheck className="w-4 h-4" />
-                  </span>
-                  <div className="min-w-0">
-                    <div className="font-extrabold text-xs truncate">{copy.demoGuest1}</div>
-                    <div
-                      className="text-[10px] text-[var(--theme-text-muted)] inline-flex items-center gap-1 tabular-nums"
-                      dir="ltr"
-                    >
-                      <Phone className="w-3 h-3" />
-                      0750 000 0000
-                    </div>
-                  </div>
-                </div>
-                <span className="px-2 py-0.5 rounded-md bg-rose-600 text-white text-[10px] font-extrabold tabular-nums">
-                  {copy.roomLabel} 102
-                </span>
-              </div>
-              <div className="grid grid-cols-2 gap-2 pt-1.5 border-t border-[var(--theme-border-soft)] text-[11px]">
-                <div className="hotel-subtle-box px-2 py-1.5 flex items-center justify-between">
-                  <span className="text-[var(--theme-text-muted)] font-semibold">{copy.passLabel}</span>
-                  <span className="font-extrabold inline-flex items-center gap-1 tabular-nums">
-                    <KeyRound className="w-3 h-3 text-[var(--theme-accent-primary)]" />
-                    4821
-                  </span>
-                </div>
-                <div className="hotel-subtle-box px-2 py-1.5 flex items-center justify-between">
-                  <span className="text-[var(--theme-text-muted)] font-semibold">
-                    {copy.balanceLabel}
-                  </span>
-                  <span className="font-extrabold text-emerald-600 dark:text-emerald-400 tabular-nums">
-                    0 {copy.currency}
-                  </span>
-                </div>
-              </div>
-            </div>
-          </div>
-        );
-
-      case 'floors':
-        return (
-          <div className="space-y-1.5 w-full">
-            <div className="rounded-xl border border-[var(--theme-border-soft)] bg-[var(--app-surface)] px-3 py-2 flex items-center justify-between text-xs font-extrabold">
-              <span className="inline-flex items-center gap-1.5">
-                <Layers className="w-3.5 h-3.5 text-[var(--theme-accent-primary)]" />
-                {copy.floor1} (8)
-              </span>
-              <ChevronDown className="w-3.5 h-3.5 text-[var(--theme-text-muted)]" />
-            </div>
-            <div className="rounded-xl border border-[var(--theme-accent-primary)] bg-[var(--app-surface)] overflow-hidden shadow-sm">
-              <div className="px-3 py-2 bg-[var(--theme-surface-light)] flex items-center justify-between text-xs font-extrabold">
-                <span className="inline-flex items-center gap-1.5">
-                  <Layers className="w-3.5 h-3.5 text-[var(--theme-accent-primary)]" />
-                  {copy.floor2} (6)
-                </span>
-                <ChevronUp className="w-3.5 h-3.5 text-[var(--theme-accent-primary)]" />
-              </div>
-              <div className="border-t border-[var(--theme-border-soft)] p-2 grid grid-cols-3 gap-1.5">
-                {[
-                  { n: '201', cls: '' },
-                  { n: '202', cls: 'occupied' },
-                  { n: '203', cls: 'cleaning' },
-                ].map((rm) => (
-                  <div
-                    key={rm.n}
-                    className={`room-card ${rm.cls} py-1.5 px-2 text-center font-extrabold text-[11px] tabular-nums`}
-                  >
-                    {rm.n}
-                  </div>
-                ))}
-              </div>
-            </div>
-            <div className="rounded-xl border border-[var(--theme-border-soft)] bg-[var(--app-surface)] px-3 py-2 flex items-center justify-between text-xs font-extrabold">
-              <span className="inline-flex items-center gap-1.5">
-                <Layers className="w-3.5 h-3.5 text-[var(--theme-accent-primary)]" />
-                {copy.floor3} (4)
-              </span>
-              <ChevronDown className="w-3.5 h-3.5 text-[var(--theme-text-muted)]" />
-            </div>
-          </div>
-        );
-
-      case 'services':
-        return (
-          <div className="space-y-2 w-full">
-            <div className="room-card cleaning p-2.5 flex items-center justify-between gap-2">
-              <span className="inline-flex items-center gap-2 text-xs font-extrabold">
-                <Sparkles className="w-4 h-4 text-sky-600 dark:text-sky-400" />
-                {copy.roomLabel} 108
-              </span>
-              <span className="px-2 py-0.5 rounded-md bg-sky-600 text-white text-[10px] font-extrabold">
-                {trStatus('تحت التنظيف')}
-              </span>
-            </div>
-            <div className="room-card maintenance p-2.5 flex items-center justify-between gap-2">
-              <span className="inline-flex items-center gap-2 text-xs font-extrabold">
-                <Wrench className="w-4 h-4 text-slate-600 dark:text-slate-300" />
-                {copy.roomLabel} 203
-              </span>
-              <span className="px-2 py-0.5 rounded-md bg-slate-600 text-white text-[10px] font-extrabold">
-                {trStatus('تحت الصيانة')}
-              </span>
-            </div>
-            <div className="card-custom p-2.5 flex items-center justify-between gap-2">
-              <span className="inline-flex items-center gap-2 text-xs font-extrabold">
-                <BellRing className="w-4 h-4 text-amber-500" />
-                {copy.roomLabel} 102
-              </span>
-              <span className="px-2 py-0.5 rounded-md bg-amber-400 text-slate-950 text-[10px] font-extrabold">
-                {copy.reqCleanLabel}
-              </span>
-            </div>
-          </div>
-        );
-
-      case 'groups':
-        return (
-          <div className="space-y-2.5 w-full">
-            <div className="card-custom p-3 space-y-2.5 text-start">
-              <div className="flex items-center justify-between gap-2">
-                <span className="group-badge-pill">
-                  <Briefcase className="w-3.5 h-3.5" />
-                  <span>{copy.demoCompany}</span>
-                </span>
-                <span className="text-[11px] font-extrabold text-[var(--theme-text-muted)] tabular-nums">
-                  5 {copy.roomsCountSuffix}
-                </span>
-              </div>
-              <div className="flex flex-wrap gap-1.5">
-                {['101', '102', '103', '104', '105'].map((n) => (
-                  <span
-                    key={n}
-                    className="px-2.5 py-1 rounded-lg bg-rose-500/12 border border-rose-500/30 text-rose-700 dark:text-rose-300 text-[11px] font-extrabold tabular-nums"
-                  >
-                    {n}
-                  </span>
-                ))}
-              </div>
-              <div className="pt-2 border-t border-[var(--theme-border-soft)] flex justify-end">
-                <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-rose-600 text-white text-[10px] font-extrabold">
-                  <UserMinus className="w-3 h-3" />
-                  {copy.groupCheckoutBtn}
-                </span>
-              </div>
-            </div>
-          </div>
-        );
-
-      case 'transfers':
-        return (
-          <div className="space-y-2.5 w-full">
-            <div className="grid grid-cols-[1fr_auto_1fr] items-center gap-2">
-              <div className="room-card occupied p-2.5 text-center">
-                <div className="text-[11px] font-extrabold tabular-nums">{copy.roomLabel} 104</div>
-                <div className="text-[10px] font-bold truncate mt-0.5">{copy.demoGuest1}</div>
-              </div>
-              <span className="w-9 h-9 rounded-full bg-[var(--theme-accent-primary)] text-white flex items-center justify-center shadow-sm shrink-0">
-                <ArrowLeftRight className="w-4 h-4" />
-              </span>
-              <div className="room-card p-2.5 text-center">
-                <div className="text-[11px] font-extrabold tabular-nums">{copy.roomLabel} 208</div>
-                <div className="text-[10px] font-bold text-emerald-600 dark:text-emerald-400 mt-0.5">
-                  {trStatus('متاحة')}
-                </div>
-              </div>
-            </div>
-            <div className="grid grid-cols-2 gap-2">
-              <div className="hotel-subtle-box px-2.5 py-1.5 text-center text-[11px] font-extrabold inline-flex items-center justify-center gap-1.5">
-                <UserCheck className="w-3.5 h-3.5 text-[var(--theme-accent-primary)]" />
-                {copy.transferGuestBtn}
-              </div>
-              <div className="hotel-subtle-box px-2.5 py-1.5 text-center text-[11px] font-extrabold inline-flex items-center justify-center gap-1.5">
-                <Bookmark className="w-3.5 h-3.5 text-amber-500" />
-                {copy.transferResBtn}
-              </div>
-            </div>
-          </div>
-        );
-
-      case 'reports':
-        return (
-          <div className="card-custom p-3 space-y-2 w-full text-start">
-            <div className="flex items-center justify-between border-b border-[var(--theme-border-soft)] pb-1.5">
-              <div>
-                <div className="text-xs font-extrabold">{copy.demoHotel}</div>
-                <div className="text-[10px] text-[var(--theme-text-muted)]">
-                  {copy.invoiceTitle} • {copy.roomLabel} 201
-                </div>
-              </div>
-              <DoorOpen className="w-4 h-4 text-[var(--theme-accent-primary)]" />
-            </div>
-            <div className="space-y-1 text-[11px] tabular-nums">
-              <div className="flex justify-between">
-                <span className="text-[var(--theme-text-muted)]">{copy.itemStay}</span>
-                <span className="font-bold">150,000 {copy.currency}</span>
-              </div>
-              <div className="flex justify-between">
-                <span className="text-[var(--theme-text-muted)]">{copy.itemPenalty}</span>
-                <span className="font-bold">0 {copy.currency}</span>
-              </div>
-              <div className="flex justify-between pt-1 border-t border-[var(--theme-border-soft)] font-extrabold">
-                <span>{copy.itemTotal}</span>
-                <span className="text-[var(--theme-accent-primary)]">150,000 {copy.currency}</span>
-              </div>
-            </div>
-            <div className="flex gap-1.5 pt-1">
-              <span className="inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-[var(--theme-accent-primary)]/12 text-[var(--theme-accent-primary)] text-[10px] font-extrabold">
-                <Printer className="w-3 h-3" />
-                {copy.printBtn}
-              </span>
-              <span className="inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 text-[10px] font-extrabold">
-                <FileSpreadsheet className="w-3 h-3" />
-                {copy.excelBtn}
-              </span>
-            </div>
-          </div>
-        );
-
-      case 'expenses':
-        return (
-          <div className="space-y-2 w-full">
-            <div className="card-custom p-2.5 space-y-1.5 text-[11px]">
-              {[
-                { name: copy.exp1, val: '45,000' },
-                { name: copy.exp2, val: '18,000' },
-                { name: copy.exp3, val: '12,000' },
-              ].map((e) => (
-                <div
-                  key={e.name}
-                  className="flex items-center justify-between py-0.5 border-b last:border-b-0 border-[var(--theme-border-soft)]"
-                >
-                  <span className="font-bold truncate">{e.name}</span>
-                  <span className="font-extrabold text-rose-600 dark:text-rose-400 tabular-nums shrink-0">
-                    -{e.val} {copy.currency}
-                  </span>
-                </div>
-              ))}
-            </div>
-            <div className="grid grid-cols-3 gap-1.5 text-center text-[10px] tabular-nums">
-              <div className="hotel-subtle-box py-1.5 px-1">
-                <div className="text-[var(--theme-text-muted)] font-semibold">
-                  {copy.incomeLabel}
-                </div>
-                <div className="font-extrabold text-emerald-600 dark:text-emerald-400">320,000</div>
-              </div>
-              <div className="hotel-subtle-box py-1.5 px-1">
-                <div className="text-[var(--theme-text-muted)] font-semibold">
-                  {copy.expensesLabel}
-                </div>
-                <div className="font-extrabold text-rose-600 dark:text-rose-400">75,000</div>
-              </div>
-              <div className="hotel-subtle-box py-1.5 px-1">
-                <div className="text-[var(--theme-text-muted)] font-semibold">{copy.netLabel}</div>
-                <div className="font-extrabold text-[var(--theme-accent-primary)]">245,000</div>
-              </div>
-            </div>
-          </div>
-        );
-
-      case 'offline':
-        return (
-          <div className="space-y-2 w-full">
-            <div className="rounded-xl border border-amber-500/40 bg-amber-500/12 px-3 py-2 flex items-center justify-between gap-2 text-xs">
-              <span className="inline-flex items-center gap-1.5 font-extrabold text-amber-800 dark:text-amber-200">
-                <CloudOff className="w-4 h-4" />
-                {copy.offlineBadge}
-              </span>
-              <span className="inline-flex items-center gap-1 text-[10px] font-bold text-[var(--theme-text-muted)]">
-                <RefreshCw className="w-3 h-3" />
-                <Wifi className="w-3 h-3 text-emerald-600 dark:text-emerald-400" />
-              </span>
-            </div>
-            <div className="card-custom p-2.5 space-y-1.5 text-[11px]">
-              {[copy.queuedOp1, copy.queuedOp2, copy.queuedOp3].map((op) => (
-                <div key={op} className="flex items-center justify-between gap-2">
-                  <span className="font-bold truncate">{op}</span>
-                  <span className="inline-flex items-center gap-1 text-emerald-600 dark:text-emerald-400 text-[10px] font-extrabold shrink-0">
-                    <CheckCircle2 className="w-3.5 h-3.5" />
-                    {copy.syncedLabel}
-                  </span>
-                </div>
-              ))}
-            </div>
-            <div className="text-[10px] text-center font-bold text-[var(--theme-text-muted)]">
-              {copy.autoSyncLabel}
-            </div>
-          </div>
-        );
+  const onTouchEnd = (e: React.TouchEvent) => {
+    if (touchStartX.current === null || zoomShotId) return;
+    const endX = e.changedTouches[0]?.clientX ?? touchStartX.current;
+    const delta = endX - touchStartX.current;
+    touchStartX.current = null;
+    if (Math.abs(delta) < 56) return;
+    if (isRtl) {
+      if (delta > 0) handleNext();
+      else handlePrev();
+    } else {
+      if (delta < 0) handleNext();
+      else handlePrev();
     }
   };
 
-  return (
-    <div className="max-w-2xl mx-auto px-4 pt-3 pb-8 space-y-4">
-      {/* Header */}
-      <div className="flex items-start justify-between gap-3">
-        <div className="space-y-1 min-w-0">
-          <h3 className="text-xl sm:text-2xl font-extrabold text-[var(--theme-heading)] mb-0">
-            {copy.title}
-          </h3>
-          <p className="text-xs sm:text-sm font-semibold text-[var(--theme-text-muted)] mb-0">
-            {copy.subtitle}
-          </p>
-        </div>
-        <button
-          type="button"
-          onClick={onComplete}
-          className="px-3 py-1.5 rounded-xl border border-[var(--theme-border-soft)] bg-[var(--app-surface)] hover:bg-[var(--theme-surface-light)] text-xs font-bold text-[var(--theme-text-muted)] shrink-0 cursor-pointer transition"
-        >
-          {copy.skip}
-        </button>
-      </div>
+  const kurdishFontClass = isKurdish ? "font-['Segoe_UI',sans-serif]" : '';
 
-      {/* Progress Bar */}
-      <div className="space-y-1.5">
-        <div className="flex items-center justify-between text-[11px] font-extrabold text-[var(--theme-text-muted)] tabular-nums">
-          <span>
-            {step + 1} / {total}
-          </span>
-          <span>{progressPct}%</span>
-        </div>
-        <div className="h-2 w-full rounded-full bg-[var(--theme-border-soft)] overflow-hidden">
-          <div
-            className={`h-full rounded-full bg-[var(--theme-accent-primary)] transition-[width] duration-300 ${
-              [
-                'w-[10%]',
-                'w-[20%]',
-                'w-[30%]',
-                'w-[40%]',
-                'w-[50%]',
-                'w-[60%]',
-                'w-[70%]',
-                'w-[80%]',
-                'w-[90%]',
-                'w-full',
-              ][step] || 'w-[10%]'
-            }`}
-          />
-        </div>
-      </div>
-
-      {/* Active Feature Card */}
-      <div className="card-custom p-4 sm:p-5 space-y-4">
-        {/* Live Miniature UI Preview matching RTM's actual design system */}
-        <div className="rounded-2xl border border-[var(--theme-border-soft)] bg-[var(--theme-surface-light)] p-3.5 sm:p-4 min-h-[210px] sm:min-h-[225px] flex items-center justify-center">
-          {renderPreview(activeFeature.key)}
-        </div>
-
-        {/* Title & Description */}
-        <div className="flex items-start gap-3">
-          <span className="w-10 h-10 rounded-xl bg-[var(--theme-accent-primary)]/12 text-[var(--theme-accent-primary)] flex items-center justify-center shrink-0">
-            {FEATURE_ICONS[activeFeature.key]}
-          </span>
-          <div className="min-w-0 space-y-1">
-            <h4 className="text-base sm:text-lg font-extrabold text-[var(--theme-text-main)] mb-0">
-              {activeFeature.title}
-            </h4>
-            <p className="text-xs sm:text-sm font-semibold text-[var(--theme-text-muted)] leading-relaxed mb-0">
-              {activeFeature.desc}
-            </p>
-          </div>
-        </div>
-      </div>
-
-      {/* Quick Step Selector */}
-      <div className="flex flex-wrap items-center justify-center gap-1.5">
-        {copy.features.map((feat, idx) => {
-          const active = idx === step;
-          return (
-            <button
-              key={feat.key}
-              type="button"
-              onClick={() => setStep(idx)}
-              aria-label={feat.title}
-              title={feat.title}
-              className={`w-7 h-7 rounded-lg text-[11px] font-extrabold tabular-nums transition cursor-pointer ${
-                active
-                  ? 'bg-[var(--theme-accent-primary)] text-white shadow-sm'
-                  : idx < step
-                    ? 'bg-[var(--theme-accent-primary)]/20 text-[var(--theme-accent-primary)] border border-[var(--theme-accent-primary)]/30'
-                    : 'bg-[var(--app-surface)] text-[var(--theme-text-muted)] border border-[var(--theme-border-soft)] hover:border-[var(--theme-border-accent)]'
-              }`}
-            >
-              {idx + 1}
-            </button>
-          );
-        })}
-      </div>
-
-      {/* Navigation Buttons */}
-      <div className="flex items-center justify-between gap-3 pt-1">
-        <button
-          type="button"
-          disabled={step === 0}
-          onClick={() => setStep((s) => Math.max(0, s - 1))}
-          className="inline-flex items-center justify-center gap-1.5 px-4 py-2.5 min-h-[44px] rounded-xl border border-[var(--theme-border-accent)] bg-[var(--app-surface)] text-[var(--theme-text-main)] text-xs sm:text-sm font-extrabold disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer transition"
-        >
-          {isRtl ? <ArrowRight className="w-4 h-4" /> : <ArrowLeft className="w-4 h-4" />}
-          <span>{copy.prev}</span>
-        </button>
-
-        {isLast ? (
+  const renderSectionList = () => (
+    <div className="space-y-2.5">
+      <div className="relative">
+        <Search className="w-3.5 h-3.5 text-[var(--theme-text-muted)] absolute top-1/2 -translate-y-1/2 start-3 pointer-events-none" />
+        <input
+          type="text"
+          value={searchTerm}
+          onChange={(e) => setSearchTerm(e.target.value)}
+          placeholder={bundle.searchPlaceholder}
+          className="hotel-input w-full ps-8 pe-8 py-2 text-xs"
+          aria-label={bundle.searchPlaceholder}
+        />
+        {searchTerm && (
           <button
             type="button"
-            onClick={onComplete}
-            className="btn-grad-primary flex-1 sm:flex-none inline-flex items-center justify-center gap-2 px-5 py-2.5 min-h-[44px] text-xs sm:text-sm font-extrabold cursor-pointer"
+            onClick={() => setSearchTerm('')}
+            aria-label={bundle.clearSearch}
+            className="absolute top-1/2 -translate-y-1/2 end-2 text-[var(--theme-text-muted)] hover:text-[var(--theme-text-main)] cursor-pointer p-0.5"
           >
-            <CheckCircle2 className="w-4 h-4" />
-            <span>{copy.startSetup}</span>
-          </button>
-        ) : (
-          <button
-            type="button"
-            onClick={() => setStep((s) => Math.min(total - 1, s + 1))}
-            className="btn-grad-primary inline-flex items-center justify-center gap-1.5 px-5 py-2.5 min-h-[44px] text-xs sm:text-sm font-extrabold cursor-pointer"
-          >
-            <span>{copy.next}</span>
-            {isRtl ? <ArrowLeft className="w-4 h-4" /> : <ArrowRight className="w-4 h-4" />}
+            <X className="w-3.5 h-3.5" />
           </button>
         )}
       </div>
+
+      <nav className="space-y-1" aria-label={bundle.indexTitle}>
+        {filteredSections.length === 0 ? (
+          <div className="text-xs text-[var(--theme-text-muted)] font-semibold py-4 text-center">
+            {bundle.noSearchResults}
+          </div>
+        ) : (
+          filteredSections.map((meta) => {
+            const realIndex = GUIDE_SECTIONS_META.findIndex((m) => m.id === meta.id);
+            const Icon = SECTION_ICONS[meta.id];
+            const isActive = realIndex === activeIndex;
+            return (
+              <button
+                key={meta.id}
+                type="button"
+                onClick={() => goToIndex(realIndex)}
+                className={`w-full flex items-center gap-2.5 px-3 py-2.5 rounded-xl text-start text-xs font-extrabold transition cursor-pointer ${
+                  isActive
+                    ? 'bg-[var(--theme-accent-primary)] text-white shadow-xs'
+                    : 'text-[var(--theme-text-main)] hover:bg-[var(--app-surface)] border border-transparent hover:border-[var(--theme-border-soft)]'
+                }`}
+              >
+                <span
+                  className={`font-mono-nums text-[11px] shrink-0 ${
+                    isActive ? 'text-white/90' : 'text-[var(--theme-accent-primary)]'
+                  }`}
+                >
+                  {meta.chapter}
+                </span>
+                <Icon className="w-4 h-4 shrink-0 opacity-90" />
+                <span className="truncate">{bundle.sections[meta.id].shortTitle}</span>
+              </button>
+            );
+          })
+        )}
+      </nav>
+    </div>
+  );
+
+  return (
+    <div
+      lang={guideLang}
+      dir={bundle.dir}
+      onTouchStart={onTouchStart}
+      onTouchEnd={onTouchEnd}
+      className={`w-full max-w-6xl mx-auto px-2.5 sm:px-5 ${kurdishFontClass}`}
+    >
+      <div className="rounded-3xl border border-[var(--theme-border-soft)] bg-[var(--app-surface)] text-[var(--theme-text-main)] shadow-2xl overflow-hidden">
+        {/* Header */}
+        <header className="px-4 sm:px-6 py-3.5 border-b border-[var(--theme-border-soft)] bg-[var(--app-surface)] flex items-center justify-between gap-3 flex-wrap">
+          <div className="flex items-center gap-2.5 min-w-0">
+            <img
+              src={PROGRAM_ICON_URL}
+              alt="RTM"
+              referrerPolicy="no-referrer"
+              className="w-9 h-9 rounded-xl object-cover shrink-0"
+            />
+            <div className="min-w-0">
+              <div className="text-sm sm:text-base font-extrabold text-[var(--theme-heading)] truncate leading-tight">
+                {bundle.headerTitle}
+              </div>
+              <div className="text-[11px] font-semibold text-[var(--theme-text-muted)] truncate">
+                {bundle.headerSubtitle}
+              </div>
+            </div>
+          </div>
+
+          <div className="flex items-center gap-2 ms-auto flex-wrap justify-end">
+            <button
+              type="button"
+              onClick={() => setMobileIndexOpen((v) => !v)}
+              className="lg:hidden inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl border border-[var(--theme-border-soft)] bg-[var(--theme-surface-light)] text-xs font-extrabold text-[var(--theme-text-main)] cursor-pointer"
+            >
+              <Menu className="w-3.5 h-3.5" />
+              <span>{bundle.sectionsToggle}</span>
+            </button>
+
+            <div
+              className="inline-flex items-center rounded-xl border border-[var(--theme-border-soft)] bg-[var(--theme-surface-light)] p-0.5 gap-0.5"
+              role="group"
+              aria-label="Guide Language"
+            >
+              <Globe className="w-3.5 h-3.5 text-[var(--theme-text-muted)] mx-1.5 hidden sm:block shrink-0" />
+              {GUIDE_LANG_OPTIONS.map((opt) => (
+                <button
+                  key={opt.id}
+                  type="button"
+                  lang={opt.id}
+                  onClick={() => setGuideLang(opt.id)}
+                  className={`px-2 py-1 rounded-lg text-[11px] font-extrabold transition cursor-pointer whitespace-nowrap ${
+                    opt.id === 'ckb' || opt.id === 'kmr' ? "font-['Segoe_UI',sans-serif]" : ''
+                  } ${
+                    guideLang === opt.id
+                      ? 'bg-[var(--theme-accent-primary)] text-white shadow-xs'
+                      : 'text-[var(--theme-text-muted)] hover:text-[var(--theme-text-main)]'
+                  }`}
+                >
+                  {opt.label}
+                </button>
+              ))}
+            </div>
+
+            <button
+              type="button"
+              onClick={onComplete}
+              aria-label={isOverlay ? bundle.close : bundle.skip}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl border border-[var(--theme-border-soft)] hover:border-[var(--theme-border-accent)] text-xs font-extrabold text-[var(--theme-text-muted)] hover:text-[var(--theme-text-main)] transition cursor-pointer whitespace-nowrap shrink-0"
+            >
+              {isOverlay && <X className="w-3.5 h-3.5" />}
+              <span>{isOverlay ? bundle.close : bundle.skip}</span>
+            </button>
+          </div>
+        </header>
+
+        {/* Progress Bar */}
+        <div className="h-1 w-full bg-[var(--theme-surface-light)] overflow-hidden">
+          <div
+            className={`h-full [background:var(--theme-btn-primary-grad)] transition-[width] duration-300 ${
+              PROGRESS_WIDTH_CLASSES[activeIndex] || 'w-full'
+            }`}
+          />
+        </div>
+
+        {/* Mobile Collapsible Section Index */}
+        {mobileIndexOpen && (
+          <div className="lg:hidden p-4 border-b border-[var(--theme-border-soft)] bg-[var(--theme-surface-light)]">
+            <div className="flex items-center gap-1.5 text-xs font-extrabold text-[var(--theme-accent-primary)] mb-2.5">
+              <BookOpen className="w-4 h-4" />
+              <span>{bundle.indexTitle}</span>
+            </div>
+            {renderSectionList()}
+          </div>
+        )}
+
+        {/* Main Body: Index Rail + Content Panel */}
+        <div className="grid grid-cols-1 lg:grid-cols-12">
+          {/* Desktop Section Index */}
+          <aside className="hidden lg:block lg:col-span-3 p-4 border-e border-[var(--theme-border-soft)] bg-[var(--theme-surface-light)]/75">
+            <div className="flex items-center gap-1.5 text-xs font-extrabold text-[var(--theme-accent-primary)] mb-3">
+              <BookOpen className="w-4 h-4" />
+              <span>{bundle.indexTitle}</span>
+            </div>
+            {renderSectionList()}
+          </aside>
+
+          {/* Active Guide Topic */}
+          <section className="lg:col-span-9 p-4 sm:p-6 lg:p-7 space-y-5 min-w-0">
+            {/* Title & Position */}
+            <div className="flex items-start justify-between gap-3 flex-wrap">
+              <div className="flex items-center gap-3 min-w-0">
+                <div className="w-10 h-10 rounded-xl bg-[var(--theme-accent-primary)]/12 text-[var(--theme-accent-primary)] flex items-center justify-center shrink-0">
+                  <ActiveIcon className="w-5 h-5" />
+                </div>
+                <div className="min-w-0">
+                  <div className="text-[11px] font-extrabold text-[var(--theme-accent-primary)] tabular-nums">
+                    <span dir="ltr" className="inline-block">
+                      {activeMeta.chapter} / {String(total).padStart(2, '0')}
+                    </span>
+                  </div>
+                  <h2 className="text-xl sm:text-2xl font-extrabold text-[var(--theme-heading)] leading-tight mb-0">
+                    {activeText.title}
+                  </h2>
+                </div>
+              </div>
+              <span className="text-xs font-bold text-[var(--theme-text-muted)] tabular-nums whitespace-nowrap">
+                {activeIndex + 1} {bundle.ofLabel} {total}
+              </span>
+            </div>
+
+            {/* Real Screenshot Viewer */}
+            <div className="rounded-2xl border border-[var(--theme-border-soft)] bg-[var(--theme-surface-light)] p-3 sm:p-4 space-y-3">
+              {activeMeta.shots.length > 1 && (
+                <div className="flex items-center gap-1.5 flex-wrap">
+                  {activeMeta.shots.map((shotId) => {
+                    const shot = GUIDE_SHOT_ASSETS[shotId];
+                    const selected = shotId === activeShotId;
+                    return (
+                      <button
+                        key={shotId}
+                        type="button"
+                        onClick={() =>
+                          setSelectedShots((prev) => ({ ...prev, [activeMeta.id]: shotId }))
+                        }
+                        className={`px-2.5 py-1.5 rounded-lg text-[11px] font-extrabold transition cursor-pointer whitespace-nowrap ${
+                          selected
+                            ? 'bg-[var(--theme-accent-primary)] text-white shadow-xs'
+                            : 'bg-[var(--app-surface)] border border-[var(--theme-border-soft)] text-[var(--theme-text-muted)] hover:text-[var(--theme-text-main)]'
+                        }`}
+                      >
+                        {shot.labels[guideLang]}
+                      </button>
+                    );
+                  })}
+                </div>
+              )}
+
+              <button
+                type="button"
+                onClick={() => setZoomShotId(activeShotId)}
+                className="group relative block w-full overflow-hidden rounded-xl border border-[var(--theme-border-soft)] bg-slate-900/5 cursor-zoom-in text-start"
+                aria-label={bundle.zoomHint}
+              >
+                <div
+                  className={
+                    activeShot.device === 'mobile'
+                      ? 'flex justify-center py-2 bg-slate-900/5'
+                      : 'w-full'
+                  }
+                >
+                  <img
+                    src={activeShot.src}
+                    alt={activeShot.labels[guideLang]}
+                    className={
+                      activeShot.device === 'mobile'
+                        ? 'max-h-[420px] w-auto rounded-xl shadow-md border border-slate-300/60 object-contain'
+                        : 'w-full max-h-[430px] object-contain bg-white'
+                    }
+                  />
+                </div>
+                <div className="absolute bottom-2 end-2 inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-slate-900/75 text-white text-[11px] font-bold opacity-90 group-hover:opacity-100 transition">
+                  <ZoomIn className="w-3.5 h-3.5" />
+                  <span>{bundle.zoomHint}</span>
+                </div>
+              </button>
+
+              <div className="text-xs font-bold text-[var(--theme-text-muted)] text-center">
+                {activeShot.labels[guideLang]}
+              </div>
+            </div>
+
+            {/* Q1: Purpose & Q2: How to Use */}
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+              <div className="rounded-2xl border border-[var(--theme-border-soft)] bg-[var(--theme-surface-light)]/70 p-4 space-y-1.5">
+                <div className="flex items-center gap-2 text-xs font-extrabold text-[var(--theme-accent-primary)]">
+                  <Compass className="w-4 h-4 shrink-0" />
+                  <span>{bundle.purposeLabel}</span>
+                </div>
+                <p className="text-xs sm:text-sm font-semibold text-[var(--theme-text-main)] leading-relaxed mb-0">
+                  {activeText.purpose}
+                </p>
+              </div>
+
+              <div className="rounded-2xl border border-[var(--theme-border-soft)] bg-[var(--theme-surface-light)]/70 p-4 space-y-1.5">
+                <div className="flex items-center gap-2 text-xs font-extrabold text-[var(--theme-accent-primary)]">
+                  <CheckCircle2 className="w-4 h-4 shrink-0" />
+                  <span>{bundle.howToUseLabel}</span>
+                </div>
+                <p className="text-xs sm:text-sm font-semibold text-[var(--theme-text-main)] leading-relaxed mb-0">
+                  {activeText.howToUse}
+                </p>
+              </div>
+            </div>
+
+            {/* Q3: Ordered Steps */}
+            <div className="rounded-2xl border border-[var(--theme-border-soft)] bg-[var(--app-surface)] p-4 sm:p-5 space-y-3">
+              <div className="flex items-center gap-2 text-xs sm:text-sm font-extrabold text-[var(--theme-heading)]">
+                <ListChecks className="w-4 h-4 text-[var(--theme-accent-primary)] shrink-0" />
+                <span>{bundle.stepsLabel}</span>
+              </div>
+              <ol className="space-y-2.5 m-0 p-0 list-none">
+                {activeText.steps.map((stepText, idx) => (
+                  <li
+                    key={stepText}
+                    className="flex items-start gap-2.5 text-xs sm:text-sm font-semibold text-[var(--theme-text-main)] leading-relaxed"
+                  >
+                    <span className="w-6 h-6 rounded-lg bg-[var(--theme-accent-primary)] text-white font-mono-nums text-[11px] font-extrabold flex items-center justify-center shrink-0 mt-0.5">
+                      {idx + 1}
+                    </span>
+                    <span className="pt-0.5">{stepText}</span>
+                  </li>
+                ))}
+              </ol>
+            </div>
+
+            {/* Important Notes */}
+            {activeText.notes && activeText.notes.length > 0 && (
+              <div className="rounded-2xl border border-amber-400/45 bg-amber-500/8 p-4 space-y-2">
+                <div className="flex items-center gap-2 text-xs font-extrabold text-amber-700 dark:text-amber-300">
+                  <AlertCircle className="w-4 h-4 shrink-0" />
+                  <span>{bundle.notesLabel}</span>
+                </div>
+                <ul className="space-y-1.5 m-0 p-0 list-disc list-inside text-xs font-semibold text-[var(--theme-text-main)] leading-relaxed">
+                  {activeText.notes.map((note) => (
+                    <li key={note}>{note}</li>
+                  ))}
+                </ul>
+              </div>
+            )}
+          </section>
+        </div>
+
+        {/* Footer Navigation */}
+        <footer className="px-4 sm:px-6 py-3.5 border-t border-[var(--theme-border-soft)] bg-[var(--theme-surface-light)] flex items-center justify-between gap-3 flex-wrap">
+          <div className="flex items-center gap-1 flex-wrap" role="tablist" aria-label={bundle.indexTitle}>
+            {GUIDE_SECTIONS_META.map((sec, idx) => (
+              <button
+                key={sec.id}
+                type="button"
+                role="tab"
+                aria-selected={idx === activeIndex}
+                aria-label={`${sec.chapter}. ${bundle.sections[sec.id].shortTitle}`}
+                onClick={() => goToIndex(idx)}
+                className={`h-8 min-w-[28px] px-1.5 rounded-lg text-[11px] font-mono-nums font-extrabold transition cursor-pointer ${
+                  idx === activeIndex
+                    ? 'bg-[var(--theme-accent-primary)] text-white shadow-xs'
+                    : 'text-[var(--theme-text-muted)] hover:bg-[var(--app-surface)] hover:text-[var(--theme-text-main)]'
+                }`}
+              >
+                {sec.chapter}
+              </button>
+            ))}
+          </div>
+
+          <div className="flex items-center gap-2 ms-auto">
+            {activeIndex > 0 && (
+              <button
+                type="button"
+                onClick={handlePrev}
+                className="px-4 py-2 rounded-xl border border-[var(--theme-border-soft)] bg-[var(--app-surface)] hover:border-[var(--theme-border-accent)] text-xs sm:text-sm font-extrabold inline-flex items-center gap-1.5 cursor-pointer transition whitespace-nowrap"
+              >
+                {isRtl ? <ArrowRight className="w-4 h-4" /> : <ArrowLeft className="w-4 h-4" />}
+                <span>{bundle.prev}</span>
+              </button>
+            )}
+
+            {isLast ? (
+              <button
+                type="button"
+                onClick={onComplete}
+                className="btn-grad-primary px-5 py-2.5 text-xs sm:text-sm font-extrabold whitespace-nowrap"
+              >
+                <span>{isOverlay ? bundle.backToApp : bundle.startSetup}</span>
+                {isRtl ? <ArrowLeft className="w-4 h-4" /> : <ArrowRight className="w-4 h-4" />}
+              </button>
+            ) : (
+              <button
+                type="button"
+                onClick={handleNext}
+                className="btn-grad-primary px-5 py-2.5 text-xs sm:text-sm font-extrabold whitespace-nowrap"
+              >
+                <span>{bundle.next}</span>
+                {isRtl ? <ArrowLeft className="w-4 h-4" /> : <ArrowRight className="w-4 h-4" />}
+              </button>
+            )}
+          </div>
+        </footer>
+      </div>
+
+      {/* Screenshot Lightbox */}
+      {zoomShotId && (
+        <div
+          className="fixed inset-0 z-[120] bg-black/80 backdrop-blur-xs p-3 sm:p-6 flex items-center justify-center"
+          onClick={() => setZoomShotId(null)}
+        >
+          <div
+            className="max-w-5xl w-full max-h-[92vh] bg-[var(--app-surface)] rounded-2xl border border-[var(--theme-border-soft)] overflow-hidden shadow-2xl flex flex-col"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="px-4 py-2.5 border-b border-[var(--theme-border-soft)] flex items-center justify-between gap-2">
+              <span className="text-xs sm:text-sm font-extrabold text-[var(--theme-heading)] truncate">
+                {GUIDE_SHOT_ASSETS[zoomShotId].labels[guideLang]}
+              </span>
+              <button
+                type="button"
+                onClick={() => setZoomShotId(null)}
+                aria-label={bundle.closeZoom}
+                className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border border-[var(--theme-border-soft)] text-xs font-extrabold cursor-pointer hover:bg-[var(--theme-surface-light)]"
+              >
+                <X className="w-3.5 h-3.5" />
+                <span>{bundle.closeZoom}</span>
+              </button>
+            </div>
+            <div className="p-3 overflow-auto flex items-center justify-center bg-slate-900/5">
+              <img
+                src={GUIDE_SHOT_ASSETS[zoomShotId].src}
+                alt={GUIDE_SHOT_ASSETS[zoomShotId].labels[guideLang]}
+                className="max-w-full max-h-[80vh] object-contain rounded-lg"
+              />
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 };

@@ -884,16 +884,26 @@ export function generateQrPngDataUrl(
         }
         if (label) {
           const subFont = Math.max(8, Math.round(boxH * 0.25));
+          const activeQrLang = getSavedLanguage();
+          const qrFont =
+            activeQrLang === 'ckb' || activeQrLang === 'kmr'
+              ? "'Segoe UI', sans-serif"
+              : "'Cairo', 'IBM Plex Mono', system-ui, sans-serif";
           ctx.fillStyle = '#0f172a';
-          ctx.font = `900 ${subFont}px 'Cairo', 'IBM Plex Mono', system-ui, sans-serif`;
+          ctx.font = `900 ${subFont}px ${qrFont}`;
           ctx.textAlign = 'center';
           ctx.textBaseline = 'middle';
           ctx.fillText(label, cx, by + boxH * 0.8, boxW - 6);
         }
       } else if (label) {
         const fontSize = Math.max(11, Math.round(boxH * 0.62));
+        const activeQrLang = getSavedLanguage();
+        const qrFont =
+          activeQrLang === 'ckb' || activeQrLang === 'kmr'
+            ? "'Segoe UI', sans-serif"
+            : "'Cairo', 'IBM Plex Mono', system-ui, sans-serif";
         ctx.fillStyle = '#0f172a';
-        ctx.font = `900 ${fontSize}px 'Cairo', 'IBM Plex Mono', system-ui, sans-serif`;
+        ctx.font = `900 ${fontSize}px ${qrFont}`;
         ctx.textAlign = 'center';
         ctx.textBaseline = 'middle';
         ctx.fillText(label, cx, canvas.height / 2 + 1, boxW - 6);
@@ -1244,10 +1254,14 @@ export async function renderStructuredReceiptToPngBlob(
   const measureCtx = canvas.getContext('2d');
   if (!measureCtx) return null;
 
-  const fontCairo = '"Cairo", system-ui, -apple-system, BlinkMacSystemFont, sans-serif';
-  const fontMono = '"IBM Plex Mono", "Cairo", monospace';
-
   const lang = opts.lang || getSavedLanguage();
+  const isKurdish = lang === 'ckb' || lang === 'kmr';
+  const fontCairo = isKurdish
+    ? '"Segoe UI", sans-serif'
+    : '"Cairo", system-ui, -apple-system, BlinkMacSystemFont, sans-serif';
+  const fontMono = isKurdish
+    ? '"Segoe UI", sans-serif'
+    : '"IBM Plex Mono", "Cairo", monospace';
   const meta = getLanguageMeta(lang);
   const dict = TRANSLATIONS[lang];
 
@@ -1362,7 +1376,7 @@ export async function renderStructuredReceiptToPngBlob(
   }
 
   if (programImg) {
-    y += 30 + 6;
+    y += 30 + 14;
   }
 
   const TOTAL_HEIGHT = Math.max(260, Math.ceil(y + 18));
@@ -1592,6 +1606,13 @@ export async function renderStructuredReceiptToPngBlob(
     ctx.clip();
     ctx.drawImage(programImg, ix, footY, iconSize, iconSize);
     ctx.restore();
+    ctx.save();
+    ctx.direction = 'ltr';
+    ctx.textAlign = 'center';
+    ctx.font = `700 8px ${fontMono}`;
+    ctx.fillStyle = '#64748b';
+    ctx.fillText(PROGRAM_SUPPORT_PHONE_DISPLAY, WIDTH / 2, footY + iconSize + 7);
+    ctx.restore();
   }
 
   return await new Promise<Blob | null>((resolve) => {
@@ -1627,9 +1648,11 @@ export async function renderTableReportToPngBlob(
   const SCALE = 2;
   const PAD = 28;
   const INNER_W = WIDTH - PAD * 2;
-  const fontCairo = '"Cairo", system-ui, -apple-system, BlinkMacSystemFont, sans-serif';
-
   const lang = opts.lang || getSavedLanguage();
+  const isKurdish = lang === 'ckb' || lang === 'kmr';
+  const fontCairo = isKurdish
+    ? '"Segoe UI", sans-serif'
+    : '"Cairo", system-ui, -apple-system, BlinkMacSystemFont, sans-serif';
   const meta = getLanguageMeta(lang);
   const dict = TRANSLATIONS[lang];
 
@@ -1683,7 +1706,7 @@ export async function renderTableReportToPngBlob(
   const footerDividerY = y;
   y += 14;
   if (programImg) {
-    y += 34;
+    y += 42;
   }
   const TOTAL_HEIGHT = Math.max(260, Math.ceil(y + 18));
 
@@ -1850,6 +1873,13 @@ export async function renderTableReportToPngBlob(
     drawRoundedRectPath(ctx, ix, iy, iconSize, iconSize, 7);
     ctx.clip();
     ctx.drawImage(programImg, ix, iy, iconSize, iconSize);
+    ctx.restore();
+    ctx.save();
+    ctx.direction = 'ltr';
+    ctx.textAlign = 'center';
+    ctx.font = `700 8px ${isKurdish ? '"Segoe UI", sans-serif' : '"IBM Plex Mono", "Cairo", monospace'}`;
+    ctx.fillStyle = '#64748b';
+    ctx.fillText(PROGRAM_SUPPORT_PHONE_DISPLAY, WIDTH / 2, iy + iconSize + 7);
     ctx.restore();
   }
 

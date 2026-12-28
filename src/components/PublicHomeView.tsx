@@ -453,10 +453,10 @@ export const PublicHomeView: React.FC<Props> = ({ publicState, onGoToLogin }) =>
           onClick={() => setShowRoomsModal(false)}
         >
           <div
-            className="w-full max-w-3xl max-h-[90vh] flex flex-col rounded-[18px] bg-[var(--app-surface)] text-[var(--theme-text-main)] shadow-2xl overflow-hidden"
+            className="w-full max-w-3xl max-h-[90vh] flex flex-col rounded-[18px] bg-[var(--app-surface)] text-[var(--theme-text-main)] border border-[var(--theme-border-soft)] shadow-2xl overflow-hidden"
             onClick={(e) => e.stopPropagation()}
           >
-            <div className="flex items-center justify-between px-5 py-4 bg-emerald-600 text-white">
+            <div className="btn-grad-success rounded-none flex items-center justify-between px-5 py-4 text-white">
               <h5 className="font-bold text-base mb-0">
                 {tf('publicAvailableRoomsModalTitle', { count: availableRooms.length })}
               </h5>
@@ -480,7 +480,7 @@ export const PublicHomeView: React.FC<Props> = ({ publicState, onGoToLogin }) =>
                     onClick={() => setFloorFilter('ALL')}
                     className={`shrink-0 px-3 py-1 rounded-lg text-xs font-extrabold border transition cursor-pointer ${
                       floorFilter === 'ALL'
-                        ? 'bg-emerald-600 text-white border-emerald-600'
+                        ? 'btn-grad-success text-white border border-transparent'
                         : 'bg-[var(--theme-surface-light)] text-[var(--theme-text-main)] border-[var(--theme-border-soft)]'
                     }`}
                   >
@@ -495,7 +495,7 @@ export const PublicHomeView: React.FC<Props> = ({ publicState, onGoToLogin }) =>
                         onClick={() => setFloorFilter(ft.key)}
                         className={`shrink-0 px-3 py-1 rounded-lg text-xs font-bold border transition cursor-pointer ${
                           active
-                            ? 'bg-emerald-600 text-white border-emerald-600'
+                            ? 'btn-grad-success text-white border border-transparent'
                             : 'bg-[var(--theme-surface-light)] text-[var(--theme-text-main)] border-[var(--theme-border-soft)]'
                         }`}
                       >
@@ -617,15 +617,15 @@ export const PublicHomeView: React.FC<Props> = ({ publicState, onGoToLogin }) =>
           onClick={() => setGalleryRoom(null)}
         >
           <div
-            className="w-full max-w-3xl flex flex-col rounded-[18px] bg-[#111827] text-white border border-slate-700 overflow-hidden shadow-2xl"
+            className="w-full max-w-3xl flex flex-col rounded-[18px] bg-[var(--app-surface)] text-[var(--theme-text-main)] border border-[var(--theme-border-soft)] overflow-hidden shadow-2xl"
             onClick={(e) => e.stopPropagation()}
           >
-            <div className="flex items-center justify-between px-5 py-3.5 border-b border-slate-700">
+            <div className="flex items-center justify-between px-5 py-3.5 [background:var(--theme-banner-grad)] text-white border-b border-[var(--theme-border-soft)]">
               <div className="flex items-center gap-2">
                 <h5 className="font-bold text-base mb-0">
                   {tf('publicRoomPhotosTitle', { room: galleryRoom.number })}
                 </h5>
-                <span className="px-2.5 py-0.5 rounded-md bg-slate-700 text-xs font-bold tabular-nums">
+                <span className="px-2.5 py-0.5 rounded-md bg-white/15 text-white text-xs font-bold tabular-nums">
                   {galleryImages.length > 0 ? `${galleryIndex + 1} / ${galleryImages.length}` : '0 / 0'}
                 </span>
               </div>
@@ -650,7 +650,7 @@ export const PublicHomeView: React.FC<Props> = ({ publicState, onGoToLogin }) =>
                   >
                     -
                   </button>
-                  <span className="px-2.5 py-1 rounded bg-slate-700 text-xs font-bold min-w-[52px] tabular-nums">
+                  <span className="px-2.5 py-1 rounded bg-[var(--theme-surface-tint)] text-[var(--theme-text-main)] border border-[var(--theme-border-soft)] text-xs font-bold min-w-[52px] tabular-nums">
                     {Math.round(zoomScale * 100)}%
                   </span>
                   <button
@@ -672,7 +672,7 @@ export const PublicHomeView: React.FC<Props> = ({ publicState, onGoToLogin }) =>
               )}
 
               {galleryImages.length === 0 ? (
-                <p className="text-center text-slate-400 py-12 text-sm">{t.publicNoPhotosRoom}</p>
+                <p className="text-center text-[var(--theme-text-muted)] py-12 text-sm">{t.publicNoPhotosRoom}</p>
               ) : (
                 <>
                   <div

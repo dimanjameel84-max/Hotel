@@ -2,7 +2,16 @@
  * @license
  * SPDX-License-Identifier: Apache-2.0
  */
-import React, { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import React, {
+  lazy,
+  Suspense,
+  useCallback,
+  useDeferredValue,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+} from 'react';
 import {
   Archive,
   ArrowLeft,
@@ -84,6 +93,7 @@ import {
   HotelIconImg,
   LanguageSwitcherButton,
   OfflineIndicator,
+  ProgramIconImg,
   SystemFooter,
   ThemeSwitcherButton,
 } from './components/ShellComponents';
@@ -138,7 +148,7 @@ const THEME_STORAGE_KEY = 'rtm_hotel_theme';
 const ROOM_TYPES_LIST = ['مفردة', 'مزدوجة', 'ثلاثية', 'رباعية', 'غرفة وصالة', 'غرفتين وصالة', 'VIP'];
 
 export default function App() {
-  const { t, tf, trStatus, trType, trError, isRtl } = useI18n();
+  const { lang, t, tf, trStatus, trType, trError, isRtl } = useI18n();
   const [view, setView] = useState<AppView>('loading');
   const [publicState, setPublicState] = useState<PublicStateResponse | null>(null);
   const [appState, setAppState] = useState<AppStateResponse | null>(null);
@@ -186,9 +196,28 @@ export default function App() {
   // Developer portal
   const [showDevModal, setShowDevModal] = useState(false);
 
+  const shellRootRef = useRef<HTMLDivElement | null>(null);
+  const topHeaderRef = useRef<HTMLElement | null>(null);
+
+  useEffect(() => {
+    const headerEl = topHeaderRef.current;
+    const rootEl = shellRootRef.current;
+    if (!headerEl || !rootEl) return;
+    const syncHeaderHeight = () => {
+      const h = Math.ceil(headerEl.getBoundingClientRect().height);
+      if (h > 0) rootEl.style.setProperty('--dash-header-h', `${h}px`);
+    };
+    syncHeaderHeight();
+    if (typeof ResizeObserver === 'undefined') return;
+    const observer = new ResizeObserver(syncHeaderHeight);
+    observer.observe(headerEl);
+    return () => observer.disconnect();
+  }, [view, currentUser]);
+
   // Dashboard filters & modals
   const [statusFilter, setStatusFilter] = useState<StatusFilter>('ALL');
   const [searchQuery, setSearchQuery] = useState('');
+  const deferredSearchQuery = useDeferredValue(searchQuery);
   const [companyFilter, setCompanyFilter] = useState('ALL');
   const [roomTypeFilter, setRoomTypeFilter] = useState('ALL');
   const [groupByFloor, setGroupByFloor] = useState(false);
@@ -204,25 +233,21 @@ export default function App() {
       return false;
     }
   });
-  const [openSidebarGroup, setOpenSidebarGroup] = useState<
-    'status' | 'prep' | 'moves' | 'groups' | 'followup' | 'admin' | null
-  >(null);
   const [mobileFiltersOpen, setMobileFiltersOpen] = useState(false);
-  const [setupShowcaseSeen, setSetupShowcaseSeen] = useState<boolean>(() => {
+  // Welcome Guide visibility is tied strictly to actual hotel setup completion (!pub.isSetup),
+  // NOT a persisted localStorage "seen" flag, so reopening before setup finishes shows it again.
+  const [setupShowcaseDismissed, setSetupShowcaseDismissed] = useState<boolean>(false);
+  useEffect(() => {
     try {
-      return localStorage.getItem('rtm_setup_showcase_seen_v1') === '1';
-    } catch {
-      return false;
-    }
-  });
-  const handleCompleteSetupShowcase = useCallback(() => {
-    try {
-      localStorage.setItem('rtm_setup_showcase_seen_v1', '1');
+      localStorage.removeItem('rtm_setup_showcase_seen_v1');
     } catch {
       // ignore storage restrictions
     }
-    setSetupShowcaseSeen(true);
   }, []);
+  const handleCompleteSetupShowcase = useCallback(() => {
+    setSetupShowcaseDismissed(true);
+  }, []);
+  const [showGuideOverlay, setShowGuideOverlay] = useState(false);
   const [selectedRoom, setSelectedRoom] = useState<RoomData | null>(null);
   const [undoItem, setUndoItem] = useState<{ payload: UndoSnapshotPayload; label: string } | null>(
     null
@@ -327,8 +352,10 @@ export default function App() {
       } else if (pub.needsAuth) {
         setView('welcome');
       } else if (!pub.isSetup) {
+        setSetupShowcaseDismissed(false);
         setView('setup');
       } else {
+        setSetupShowcaseDismissed(true);
         setView('public');
       }
     } catch {
@@ -518,6 +545,18 @@ export default function App() {
         }
       }
       setAppState(finalState);
+      setPublicState((prev) =>
+        prev
+          ? {
+              ...prev,
+              isSetup: true,
+              needsAuth: false,
+              hotelId: finalState.hotelId || prev.hotelId,
+              hotelName: finalState.hotelName || prev.hotelName,
+            }
+          : prev
+      );
+      setSetupShowcaseDismissed(true);
       await refreshGoogleAuth();
       SoundFX.playOperation();
       setView('admin');
@@ -721,7 +760,7 @@ export default function App() {
   );
 
   const filteredRooms = useMemo(() => {
-    const q = searchQuery.trim().toLowerCase();
+    const q = deferredSearchQuery.trim().toLowerCase();
     return rooms.filter((r) => {
       const st = String(r.status || 'متاحة').trim();
       const isOcc = st === 'مشغولة';
@@ -760,7 +799,7 @@ export default function App() {
     });
   }, [
     rooms,
-    searchQuery,
+    deferredSearchQuery,
     statusFilter,
     companyFilter,
     roomTypeFilter,
@@ -886,7 +925,6 @@ export default function App() {
 
   const activeHotelName = appState?.hotelName || publicState?.hotelName || t.defaultHotelName;
   const activeHotelId = appState?.hotelId || publicState?.hotelId || '';
-  const showMobileBottomNav = Boolean(currentUser && (view === 'dashboard' || view === 'admin'));
 
   // Keep config/public.serviceRoomNumbers synced with ALL rooms (including occupied)
   const allRoomNumbersKey = useMemo(
@@ -983,19 +1021,17 @@ export default function App() {
   return (
     <>
       <div
+        ref={shellRootRef}
         id="app-shell-root"
         data-sidebar-collapsed={sidebarCollapsed ? '1' : '0'}
-        className={`flex flex-col ${
-          view === 'dashboard' && appState && currentUser
-            ? 'h-[100dvh] overflow-hidden lg:h-auto lg:min-h-screen lg:overflow-visible'
-            : 'min-h-screen'
-        }`}
+        className="flex flex-col min-h-screen"
       >
         {/* Top Banner */}
         <header
+          ref={topHeaderRef}
           className={`banner shrink-0 ${
             view === 'dashboard' && appState && currentUser
-              ? 'dashboard-l-banner !rounded-none !mb-0 !py-3 !shadow-none !border-b-0'
+              ? 'dashboard-l-banner sticky top-0 z-20 !rounded-none !mb-0 !py-3 !shadow-none !border-b-0'
               : 'mb-4'
           }`}
         >
@@ -1088,10 +1124,8 @@ export default function App() {
         <main
           className={`flex-1 ${
             view === 'dashboard' && appState && currentUser
-              ? 'flex flex-col min-h-0 overflow-hidden pb-16 md:pb-0 lg:overflow-visible'
-              : showMobileBottomNav
-                ? 'pb-20 md:pb-6'
-                : 'pb-6'
+              ? 'flex flex-col'
+              : 'pb-6'
           }`}
         >
           {view === 'loading' && (
@@ -1128,21 +1162,33 @@ export default function App() {
             </div>
           )}
 
-          {/* Setup View (1:1 Index.html #setupView) */}
+          {/* Setup View — Welcome Guide always precedes setup until hotel setup completes */}
           {view === 'setup' &&
-            (!setupShowcaseSeen ? (
+            (!publicState?.isSetup && !setupShowcaseDismissed ? (
               <Suspense fallback={null}>
                 <HotelSetupShowcase onComplete={handleCompleteSetupShowcase} />
               </Suspense>
             ) : (
             <div className="max-w-xl mx-auto px-4 pt-4">
               <form onSubmit={handleSetupSubmit} className="card-custom p-6 space-y-3 text-sm">
-                <h4 className="text-center font-extrabold text-xl text-[var(--theme-accent-primary)] mb-1">
-                  {t.setupHeader}
-                </h4>
-                <p className="text-[var(--theme-text-muted)] text-center text-xs mb-2">
-                  {t.setupSubheader}
-                </p>
+                <div className="flex items-start justify-between gap-2">
+                  <div className="w-16 hidden sm:block" aria-hidden="true" />
+                  <div className="flex-1 text-center">
+                    <h4 className="font-extrabold text-xl text-[var(--theme-accent-primary)] mb-1">
+                      {t.setupHeader}
+                    </h4>
+                    <p className="text-[var(--theme-text-muted)] text-xs mb-1">
+                      {t.setupSubheader}
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => setSetupShowcaseDismissed(false)}
+                    className="px-2.5 py-1.5 rounded-lg border border-[var(--theme-border-soft)] bg-[var(--theme-surface-light)] hover:border-[var(--theme-border-accent)] text-[11px] font-bold text-[var(--theme-text-muted)] cursor-pointer shrink-0 whitespace-nowrap"
+                  >
+                    {lang === 'en' ? 'Guide' : lang === 'ckb' || lang === 'kmr' ? 'ڕێبەر' : 'الدليل'}
+                  </button>
+                </div>
 
                 <div className="hotel-subtle-box p-3.5 space-y-3">
                   <div className="flex items-center justify-between gap-2 flex-wrap">
@@ -1461,86 +1507,9 @@ export default function App() {
             };
 
             const renderSidebarNav = (expanded: boolean) => {
-              type SidebarGroupKey = 'status' | 'prep' | 'moves' | 'groups' | 'followup' | 'admin';
-
               const itemBase = expanded
                 ? 'w-full min-h-[40px] md:min-h-[36px] px-2.5 py-1.5 rounded-xl flex items-center justify-between gap-2 text-xs font-bold transition cursor-pointer'
                 : 'w-9 h-9 mx-auto rounded-xl flex items-center justify-center transition cursor-pointer relative shrink-0';
-
-              const subItemBase =
-                'w-full min-h-[38px] md:min-h-[34px] px-2.5 py-1.5 rounded-lg flex items-center justify-between gap-2 text-xs font-semibold transition cursor-pointer';
-
-              const toggleGroup = (key: SidebarGroupKey) => {
-                if (!expanded) {
-                  setSidebarCollapsed(false);
-                  if (typeof window !== 'undefined' && window.innerWidth >= 768) {
-                    try {
-                      localStorage.setItem('rtm_sidebar_collapsed', '0');
-                    } catch {
-                      // ignore storage restrictions
-                    }
-                  }
-                  setOpenSidebarGroup(key);
-                  return;
-                }
-                setOpenSidebarGroup((prev) => (prev === key ? null : key));
-              };
-
-              const renderGroupButton = (opts: {
-                key: SidebarGroupKey;
-                label: string;
-                icon: React.ReactNode;
-                iconColor: string;
-                hasAlertDot?: boolean;
-                isActiveHighlight?: boolean;
-                children: React.ReactNode;
-              }) => {
-                const isOpen = expanded && openSidebarGroup === opts.key;
-                return (
-                  <div key={opts.key} className="space-y-0.5">
-                    <button
-                      type="button"
-                      aria-expanded={isOpen}
-                      title={!expanded ? opts.label : undefined}
-                      aria-label={opts.label}
-                      onClick={() => toggleGroup(opts.key)}
-                      className={`${itemBase} ${
-                        isOpen || opts.isActiveHighlight
-                          ? 'bg-white/20 text-white border border-white/30 shadow-sm'
-                          : 'text-white/90 hover:bg-white/15 hover:text-white border border-transparent'
-                      }`}
-                    >
-                      <span className="flex items-center gap-2 min-w-0">
-                        <span className={`shrink-0 ${isOpen ? 'text-white' : opts.iconColor}`}>
-                          {opts.icon}
-                        </span>
-                        {expanded && <span className="truncate">{opts.label}</span>}
-                      </span>
-                      {expanded ? (
-                        <span className="flex items-center gap-1.5 shrink-0">
-                          {opts.hasAlertDot && (
-                            <span className="w-2 h-2 rounded-full bg-rose-400 ring-1 ring-white/70" />
-                          )}
-                          {isOpen ? (
-                            <ChevronUp className="w-3.5 h-3.5 text-white/90" />
-                          ) : (
-                            <ChevronDown className="w-3.5 h-3.5 text-white/70" />
-                          )}
-                        </span>
-                      ) : (
-                        opts.hasAlertDot && (
-                          <span className="absolute top-1 end-1 w-2 h-2 rounded-full bg-rose-400 ring-1 ring-white/70" />
-                        )
-                      )}
-                    </button>
-                    {isOpen && (
-                      <div className="ms-3 ps-2 border-s border-white/20 space-y-0.5 py-0.5">
-                        {opts.children}
-                      </div>
-                    )}
-                  </div>
-                );
-              };
 
               const renderStatusItem = (opts: {
                 key: StatusFilter;
@@ -1550,6 +1519,7 @@ export default function App() {
                 iconColor: string;
                 badgeClass?: string;
                 tooltip?: string;
+                hasAlertDot?: boolean;
               }) => {
                 const active = statusFilter === opts.key;
                 const fullTitle = opts.tooltip || `${opts.label} (${opts.count})`;
@@ -1558,9 +1528,9 @@ export default function App() {
                     type="button"
                     key={opts.key}
                     onClick={() => handleSelectStatusFilter(opts.key)}
-                    title={opts.tooltip}
+                    title={fullTitle}
                     aria-label={fullTitle}
-                    className={`${subItemBase} ${
+                    className={`${itemBase} ${
                       active
                         ? 'bg-white/25 text-white border border-white/35 shadow-sm'
                         : 'text-white/90 hover:bg-white/15 hover:text-white border border-transparent'
@@ -1570,17 +1540,23 @@ export default function App() {
                       <span className={`shrink-0 ${active ? 'text-white' : opts.iconColor}`}>
                         {opts.icon}
                       </span>
-                      <span className="truncate">{opts.label}</span>
+                      {expanded && <span className="truncate">{opts.label}</span>}
                     </span>
-                    <span
-                      className={`shrink-0 text-[11px] font-extrabold tabular-nums px-1.5 py-0.5 rounded-md ${
-                        active
-                          ? 'bg-white/25 text-white'
-                          : opts.badgeClass || 'bg-black/25 text-white'
-                      }`}
-                    >
-                      {opts.count}
-                    </span>
+                    {expanded ? (
+                      <span
+                        className={`shrink-0 text-[11px] font-extrabold tabular-nums px-1.5 py-0.5 rounded-md ${
+                          active
+                            ? 'bg-white/25 text-white'
+                            : opts.badgeClass || 'bg-black/25 text-white'
+                        }`}
+                      >
+                        {opts.count}
+                      </span>
+                    ) : (
+                      opts.hasAlertDot && (
+                        <span className="absolute top-1 end-1 w-2 h-2 rounded-full bg-rose-400 ring-1 ring-white/70" />
+                      )
+                    )}
                   </button>
                 );
               };
@@ -1593,7 +1569,6 @@ export default function App() {
                 active?: boolean;
                 disabled?: boolean;
                 title?: string;
-                nested?: boolean;
                 onClick: () => void;
               }) => (
                 <button
@@ -1603,7 +1578,7 @@ export default function App() {
                   onClick={closeDrawerAnd(opts.onClick)}
                   title={opts.title || opts.label}
                   aria-label={opts.label}
-                  className={`${opts.nested ? subItemBase : itemBase} disabled:opacity-50 ${
+                  className={`${itemBase} disabled:opacity-50 ${
                     opts.active
                       ? 'bg-emerald-500/90 text-white border border-emerald-200/40 shadow-sm'
                       : 'text-white/90 hover:bg-white/15 hover:text-white border border-transparent'
@@ -1613,7 +1588,7 @@ export default function App() {
                     <span className={`shrink-0 ${opts.active ? 'text-white' : opts.iconColor}`}>
                       {opts.icon}
                     </span>
-                    {(expanded || opts.nested) && <span className="truncate">{opts.label}</span>}
+                    {expanded && <span className="truncate">{opts.label}</span>}
                   </span>
                 </button>
               );
@@ -1623,21 +1598,12 @@ export default function App() {
                   ? tf('dashDueLine', { today: stats.dueTodayCount, overdue: stats.overdueCount })
                   : t.dashDueZero;
 
-              const statusGroupActive =
-                statusFilter === 'AVAILABLE' ||
-                statusFilter === 'OCCUPIED' ||
-                statusFilter === 'RESERVED';
-              const prepGroupActive =
-                statusFilter === 'CLEANING' ||
-                statusFilter === 'MAINTENANCE' ||
-                statusFilter === 'DUE_CHECKOUT';
-
               return (
                 <nav
-                  className={`flex-1 sidebar-scroll-hidden overflow-x-hidden ${
+                  className={`sidebar-scroll-hidden overflow-x-hidden ${
                     expanded
-                      ? 'overflow-y-auto px-2 pb-3 space-y-1'
-                      : 'overflow-hidden px-1.5 pb-2 flex flex-col gap-1'
+                      ? 'px-2 pb-2 space-y-1'
+                      : 'px-1.5 pb-2 flex flex-col gap-1'
                   }`}
                   aria-label={t.dashTitle}
                 >
@@ -1708,212 +1674,141 @@ export default function App() {
                     } my-1 mx-2 border-t border-white/20 shrink-0`}
                   />
 
-                  {/* 1. حالات الغرف */}
-                  {renderGroupButton({
-                    key: 'status',
-                    label: t.dashStatusBoxTitle,
+                  {/* Room Status Buttons */}
+                  {renderStatusItem({
+                    key: 'ALL',
+                    label: t.sidebarAllRooms,
+                    count: stats.total,
+                    icon: <LayoutGrid className="w-4 h-4" />,
+                    iconColor: 'text-sky-200',
+                  })}
+                  {renderStatusItem({
+                    key: 'AVAILABLE',
+                    label: trStatus('متاحة'),
+                    count: stats.available,
                     icon: <DoorOpen className="w-4 h-4" />,
                     iconColor: 'text-emerald-300',
-                    isActiveHighlight: statusGroupActive,
-                    children: (
-                      <>
-                        {renderStatusItem({
-                          key: 'ALL',
-                          label: t.sidebarAllRooms,
-                          count: stats.total,
-                          icon: <LayoutGrid className="w-4 h-4" />,
-                          iconColor: 'text-sky-200',
-                        })}
-                        {renderStatusItem({
-                          key: 'AVAILABLE',
-                          label: trStatus('متاحة'),
-                          count: stats.available,
-                          icon: <DoorOpen className="w-4 h-4" />,
-                          iconColor: 'text-emerald-300',
-                          badgeClass: 'bg-emerald-500/30 text-white border border-emerald-200/30',
-                        })}
-                        {renderStatusItem({
-                          key: 'OCCUPIED',
-                          label: trStatus('مشغولة'),
-                          count: stats.occupied,
-                          icon: <UserCheck className="w-4 h-4" />,
-                          iconColor: 'text-rose-200',
-                          badgeClass: 'bg-rose-500/35 text-white border border-rose-200/30',
-                        })}
-                        {renderStatusItem({
-                          key: 'RESERVED',
-                          label: t.sidebarReserved,
-                          count: stats.reserved,
-                          icon: <Bookmark className="w-4 h-4" />,
-                          iconColor: 'text-amber-200',
-                          badgeClass: 'bg-amber-400/30 text-white border border-amber-100/30',
-                        })}
-                      </>
-                    ),
+                    badgeClass: 'bg-emerald-500/30 text-white border border-emerald-200/30',
                   })}
-
-                  {/* 2. التجهيز والمتابعة */}
-                  {renderGroupButton({
-                    key: 'prep',
-                    label: t.dashPrepBoxTitle,
+                  {renderStatusItem({
+                    key: 'OCCUPIED',
+                    label: trStatus('مشغولة'),
+                    count: stats.occupied,
+                    icon: <UserCheck className="w-4 h-4" />,
+                    iconColor: 'text-rose-200',
+                    badgeClass: 'bg-rose-500/35 text-white border border-rose-200/30',
+                  })}
+                  {renderStatusItem({
+                    key: 'RESERVED',
+                    label: t.sidebarReserved,
+                    count: stats.reserved,
+                    icon: <Bookmark className="w-4 h-4" />,
+                    iconColor: 'text-amber-200',
+                    badgeClass: 'bg-amber-400/30 text-white border border-amber-100/30',
+                  })}
+                  {renderStatusItem({
+                    key: 'CLEANING',
+                    label: trStatus('تحت التنظيف'),
+                    count: stats.cleaning,
                     icon: <Sparkles className="w-4 h-4" />,
                     iconColor: 'text-sky-300',
+                    badgeClass: 'bg-sky-500/30 text-white border border-sky-200/30',
+                  })}
+                  {renderStatusItem({
+                    key: 'MAINTENANCE',
+                    label: trStatus('تحت الصيانة'),
+                    count: stats.maintenance,
+                    icon: <Wrench className="w-4 h-4" />,
+                    iconColor: 'text-slate-200',
+                  })}
+                  {renderStatusItem({
+                    key: 'DUE_CHECKOUT',
+                    label: t.adminSumDueToday,
+                    count: stats.dueCheckout,
+                    icon: <Clock className="w-4 h-4" />,
+                    iconColor: stats.overdueCount > 0 ? 'text-rose-200' : 'text-amber-200',
+                    badgeClass:
+                      stats.overdueCount > 0
+                        ? 'bg-rose-500/80 text-white'
+                        : stats.dueCheckout > 0
+                          ? 'bg-amber-300/90 text-slate-950'
+                          : undefined,
+                    tooltip: dueTooltip,
                     hasAlertDot: stats.overdueCount > 0,
-                    isActiveHighlight: prepGroupActive,
-                    children: (
-                      <>
-                        {renderStatusItem({
-                          key: 'CLEANING',
-                          label: trStatus('تحت التنظيف'),
-                          count: stats.cleaning,
-                          icon: <Sparkles className="w-4 h-4" />,
-                          iconColor: 'text-sky-300',
-                          badgeClass: 'bg-sky-500/30 text-white border border-sky-200/30',
-                        })}
-                        {renderStatusItem({
-                          key: 'MAINTENANCE',
-                          label: trStatus('تحت الصيانة'),
-                          count: stats.maintenance,
-                          icon: <Wrench className="w-4 h-4" />,
-                          iconColor: 'text-slate-200',
-                        })}
-                        {renderStatusItem({
-                          key: 'DUE_CHECKOUT',
-                          label: t.adminSumDueToday,
-                          count: stats.dueCheckout,
-                          icon: <Clock className="w-4 h-4" />,
-                          iconColor: stats.overdueCount > 0 ? 'text-rose-200' : 'text-amber-200',
-                          badgeClass:
-                            stats.overdueCount > 0
-                              ? 'bg-rose-500/80 text-white'
-                              : stats.dueCheckout > 0
-                                ? 'bg-amber-300/90 text-slate-950'
-                                : undefined,
-                          tooltip: dueTooltip,
-                        })}
-                      </>
-                    ),
                   })}
 
-                  {/* 3. التنقلات */}
-                  {renderGroupButton({
-                    key: 'moves',
-                    label: t.dashMovesOnlyBoxTitle,
+                  <div className="my-1 mx-2 border-t border-white/20 shrink-0" />
+
+                  {/* Action Buttons */}
+                  {renderActionItem({
+                    key: 'transfer-guest',
+                    label: t.dashTransferGuestBtn,
                     icon: <ArrowLeftRight className="w-4 h-4" />,
                     iconColor: 'text-indigo-200',
-                    children: (
-                      <>
-                        {renderActionItem({
-                          key: 'transfer-guest',
-                          label: t.dashTransferGuestBtn,
-                          icon: <ArrowLeftRight className="w-4 h-4" />,
-                          iconColor: 'text-indigo-200',
-                          nested: true,
-                          onClick: () => setShowTransferGuest(true),
-                        })}
-                        {renderActionItem({
-                          key: 'transfer-res',
-                          label: t.dashTransferResBtn,
-                          icon: <Bookmark className="w-4 h-4" />,
-                          iconColor: 'text-orange-200',
-                          nested: true,
-                          onClick: () => setShowTransferRes(true),
-                        })}
-                      </>
-                    ),
+                    onClick: () => setShowTransferGuest(true),
                   })}
-
-                  {/* 4. الكروبات والشركات */}
-                  {renderGroupButton({
-                    key: 'groups',
-                    label: t.dashGroupsBoxTitle,
-                    icon: <Briefcase className="w-4 h-4" />,
+                  {renderActionItem({
+                    key: 'transfer-res',
+                    label: t.dashTransferResBtn,
+                    icon: <Bookmark className="w-4 h-4" />,
+                    iconColor: 'text-orange-200',
+                    onClick: () => setShowTransferRes(true),
+                  })}
+                  {renderActionItem({
+                    key: 'group-checkout',
+                    label: t.dashGroupCheckoutBtn,
+                    icon: <UserMinus className="w-4 h-4" />,
+                    iconColor: 'text-rose-200',
+                    onClick: () => setShowGroupCheckout(true),
+                  })}
+                  {renderActionItem({
+                    key: 'archived-groups',
+                    label: t.dashArchivedGroupsBtn,
+                    icon: <Archive className="w-4 h-4" />,
                     iconColor: 'text-teal-200',
-                    isActiveHighlight: companyFilter !== 'ALL',
-                    children: (
-                      <>
-                        {renderActionItem({
-                          key: 'group-checkout',
-                          label: t.dashGroupCheckoutBtn,
-                          icon: <UserMinus className="w-4 h-4" />,
-                          iconColor: 'text-rose-200',
-                          nested: true,
-                          onClick: () => setShowGroupCheckout(true),
-                        })}
-                        {renderActionItem({
-                          key: 'archived-groups',
-                          label: t.dashArchivedGroupsBtn,
-                          icon: <Archive className="w-4 h-4" />,
-                          iconColor: 'text-teal-200',
-                          nested: true,
-                          onClick: () => setShowArchivedGroups(true),
-                        })}
-                        {companyFilter !== 'ALL' &&
-                          renderActionItem({
-                            key: 'group-report',
-                            label: t.dashGroupReportBtn,
-                            icon: <Briefcase className="w-4 h-4" />,
-                            iconColor: 'text-sky-200',
-                            nested: true,
-                            onClick: () => setShowGroupReport(true),
-                          })}
-                      </>
-                    ),
+                    onClick: () => setShowArchivedGroups(true),
                   })}
-
-                  {/* 5. المتابعة والمصاريف */}
-                  {renderGroupButton({
-                    key: 'followup',
-                    label: t.dashFollowupExpBoxTitle,
+                  {companyFilter !== 'ALL' &&
+                    renderActionItem({
+                      key: 'group-report',
+                      label: t.dashGroupReportBtn,
+                      icon: <Briefcase className="w-4 h-4" />,
+                      iconColor: 'text-sky-200',
+                      onClick: () => setShowGroupReport(true),
+                    })}
+                  {renderActionItem({
+                    key: 'hotel-map',
+                    label: t.dashHotelStatusBtn,
+                    icon: <MapIcon className="w-4 h-4" />,
+                    iconColor: 'text-sky-300',
+                    onClick: () => setShowHotelMap(true),
+                  })}
+                  {renderActionItem({
+                    key: 'daily-expenses',
+                    label: t.dashDailyExpensesBtn,
                     icon: <Receipt className="w-4 h-4" />,
                     iconColor: 'text-amber-200',
-                    children: (
-                      <>
-                        {renderActionItem({
-                          key: 'hotel-map',
-                          label: t.dashHotelStatusBtn,
-                          icon: <MapIcon className="w-4 h-4" />,
-                          iconColor: 'text-sky-300',
-                          nested: true,
-                          onClick: () => setShowHotelMap(true),
-                        })}
-                        {renderActionItem({
-                          key: 'daily-expenses',
-                          label: t.dashDailyExpensesBtn,
-                          icon: <Receipt className="w-4 h-4" />,
-                          iconColor: 'text-amber-200',
-                          nested: true,
-                          onClick: () => setShowDailyExpense(true),
-                        })}
-                      </>
-                    ),
+                    onClick: () => setShowDailyExpense(true),
                   })}
 
-                  {/* 6. الإدارة (Admin Only) */}
+                  {/* الإدارة (Admin Only — single direct button) */}
                   {currentUser.role === 'ADMIN' &&
-                    renderGroupButton({
-                      key: 'admin',
-                      label: t.sidebarAdminGroup,
+                    renderActionItem({
+                      key: 'admin-console',
+                      label: t.dashAdminBtn,
                       icon: <Settings className="w-4 h-4" />,
                       iconColor: 'text-white',
-                      children: renderActionItem({
-                        key: 'admin-console',
-                        label: t.dashAdminBtn,
-                        icon: <Settings className="w-4 h-4" />,
-                        iconColor: 'text-white',
-                        nested: true,
-                        onClick: () => setView('admin'),
-                      }),
+                      onClick: () => setView('admin'),
                     })}
                 </nav>
               );
             };
 
             return (
-              <div className="flex-1 min-h-0 w-full flex items-stretch gap-0 overflow-hidden lg:overflow-visible">
-                {/* Always-Visible Unified Collapsible Sidebar (Icons-only rail by default on mobile) */}
+              <div className="flex-1 w-full flex items-stretch gap-0">
+                {/* Unified Collapsible Sidebar: Full viewport height, moves smoothly with the page */}
                 <div
-                  className={`shrink-0 relative transition-[width] duration-200 ${
+                  className={`shrink-0 relative flex flex-col transition-[width] duration-200 ${
                     sidebarCollapsed ? 'w-[54px] md:w-[64px]' : 'w-[54px] md:w-[252px]'
                   }`}
                 >
@@ -1925,15 +1820,15 @@ export default function App() {
                     />
                   )}
                   <aside
-                    className={`sidebar-theme-bg border-e border-white/20 flex flex-col overflow-hidden transition-[width] duration-200 ${
+                    className={`sidebar-theme-bg border-e border-white/20 flex flex-col overflow-visible md:overflow-hidden transition-[width] duration-200 ${
                       sidebarCollapsed
-                        ? 'w-full h-full'
-                        : 'fixed inset-y-0 start-0 z-40 w-[256px] max-w-[82vw] shadow-2xl md:static md:w-full md:h-full md:max-w-none md:shadow-none'
+                        ? 'w-full flex-1'
+                        : 'absolute inset-y-0 start-0 z-40 w-[256px] max-w-[82vw] shadow-2xl md:static md:w-full md:flex-1 md:max-w-none md:shadow-none'
                     }`}
                   >
-                    <div className="sticky top-0 max-h-screen flex flex-col w-full h-full lg:h-auto overflow-hidden">
+                    <div className="sticky top-[var(--dash-header-h,84px)] h-[calc(100dvh-var(--dash-header-h,84px))] md:static md:top-auto md:h-auto md:flex-1 flex flex-col w-full">
                       <div
-                        className={`h-[52px] md:h-[92px] shrink-0 box-border flex items-center border-b border-white/20 ${
+                        className={`h-[52px] md:h-[64px] shrink-0 box-border flex items-center border-b border-white/20 ${
                           sidebarCollapsed
                             ? 'justify-center px-1.5 md:px-3'
                             : 'justify-between gap-2 px-3'
@@ -1966,109 +1861,62 @@ export default function App() {
                       </div>
                       <div
                         className={`${
-                          sidebarCollapsed ? 'pt-1.5' : 'pt-2 pb-16 md:pb-0'
-                        } flex-1 flex flex-col min-h-0 overflow-hidden`}
+                          sidebarCollapsed ? 'pt-1.5' : 'pt-2'
+                        } flex-1 min-h-0 overflow-y-auto sidebar-scroll-hidden md:flex-none md:overflow-visible`}
                       >
                         {renderSidebarNav(!sidebarCollapsed)}
+                      </div>
+                      <div
+                        className={`mt-auto shrink-0 border-t border-white/20 flex items-center justify-center ${
+                          sidebarCollapsed ? 'py-2.5 px-1' : 'py-2.5 px-3 gap-2'
+                        }`}
+                      >
+                        <button
+                          type="button"
+                          onClick={() => setShowGuideOverlay(true)}
+                          aria-label={
+                            lang === 'en'
+                              ? 'Open RTM interactive guide'
+                              : lang === 'ckb' || lang === 'kmr'
+                                ? 'کردنەوەی ڕێبەری سیستەمی RTM'
+                                : 'فتح الدليل التعريفي لنظام RTM'
+                          }
+                          title={
+                            lang === 'en'
+                              ? 'Open RTM interactive guide'
+                              : lang === 'ckb' || lang === 'kmr'
+                                ? 'کردنەوەی ڕێبەری سیستەمی RTM'
+                                : 'فتح الدليل التعريفي لنظام RTM'
+                          }
+                          className="inline-flex items-center justify-center rounded-xl p-0.5 transition hover:scale-105 cursor-pointer shrink-0"
+                        >
+                          <ProgramIconImg
+                            brand={brand}
+                            className="program-footer-icon w-[30px] h-[30px] shrink-0"
+                          />
+                        </button>
+                        {!sidebarCollapsed && (
+                          <span
+                            className="text-[11px] font-mono-nums font-bold text-white/90 truncate"
+                            dir="ltr"
+                          >
+                            {PROGRAM_SUPPORT_PHONE_DISPLAY}
+                          </span>
+                        )}
                       </div>
                     </div>
                   </aside>
                 </div>
 
-                {/* Main Workspace: Scrollable on mobile/tablet while banner & sidebar stay fixed */}
-                <div className="flex-1 min-w-0 min-h-0 flex flex-col overflow-y-auto overscroll-y-contain lg:overflow-visible">
+                {/* Main Workspace: Scrolls together with the sidebar and page */}
+                <div className="flex-1 min-w-0 flex flex-col">
+                  {/* Search & Filters Row (hidden on mobile until search icon toggled) */}
                   <div
-                    className={`lg:sticky lg:top-0 z-10 md:h-[92px] shrink-0 box-border flex flex-col justify-center ${
-                      mobileFiltersOpen ? 'gap-2' : 'gap-0'
-                    } md:gap-2 bg-[var(--app-surface)] border-b border-[var(--theme-border-soft)] px-3 sm:px-5 py-2 md:py-0`}
+                    className={`${
+                      mobileFiltersOpen ? 'flex' : 'hidden'
+                    } md:flex md:h-[64px] shrink-0 box-border flex-col justify-center bg-[var(--app-surface)] border-b border-[var(--theme-border-soft)] px-3 sm:px-5 py-2 md:py-0`}
                   >
-                    {/* Compact Rounded Stats Buttons: Grid on mobile, horizontal on desktop */}
-                    <div
-                      className="grid grid-cols-2 gap-1.5 md:flex md:flex-row md:items-center md:gap-1.5"
-                      aria-label={t.dashStatusBoxTitle}
-                    >
-                      {(
-                        [
-                          {
-                            key: 'AVAILABLE' as StatusFilter,
-                            label: trStatus('متاحة'),
-                            count: stats.available,
-                            dot: 'bg-emerald-500',
-                            activeCls:
-                              'bg-emerald-500/15 border-emerald-500/50 text-emerald-800 dark:text-emerald-200',
-                            spanCls: '',
-                          },
-                          {
-                            key: 'OCCUPIED' as StatusFilter,
-                            label: trStatus('مشغولة'),
-                            count: stats.occupied,
-                            dot: 'bg-rose-500',
-                            activeCls:
-                              'bg-rose-500/15 border-rose-500/50 text-rose-800 dark:text-rose-200',
-                            spanCls: '',
-                          },
-                          {
-                            key: 'RESERVED' as StatusFilter,
-                            label: t.sidebarReserved,
-                            count: stats.reserved,
-                            dot: 'bg-amber-400',
-                            activeCls:
-                              'bg-amber-400/20 border-amber-500/50 text-amber-900 dark:text-amber-200',
-                            spanCls: '',
-                          },
-                          {
-                            key: 'CLEANING' as StatusFilter,
-                            label: trStatus('تحت التنظيف'),
-                            count: stats.cleaning,
-                            dot: 'bg-sky-500',
-                            activeCls:
-                              'bg-sky-500/15 border-sky-500/50 text-sky-800 dark:text-sky-200',
-                            spanCls: '',
-                          },
-                          {
-                            key: 'MAINTENANCE' as StatusFilter,
-                            label: trStatus('تحت الصيانة'),
-                            count: stats.maintenance,
-                            dot: 'bg-slate-500',
-                            activeCls:
-                              'bg-slate-500/15 border-slate-500/50 text-slate-800 dark:text-slate-200',
-                            spanCls: 'col-span-2 md:col-span-1',
-                          },
-                        ] as const
-                      ).map((item) => {
-                        const isActive = statusFilter === item.key;
-                        return (
-                          <button
-                            key={item.key}
-                            type="button"
-                            onClick={() =>
-                              isActive
-                                ? handleResetAllFilters()
-                                : handleSelectStatusFilter(item.key)
-                            }
-                            aria-pressed={isActive}
-                            className={`${item.spanCls} inline-flex items-center justify-between md:justify-start gap-1.5 px-2.5 py-1 md:h-[28px] md:py-0 rounded-xl border text-[11px] font-bold transition cursor-pointer shadow-[0_1px_2px_rgba(0,0,0,0.03)] ${
-                              isActive
-                                ? item.activeCls
-                                : 'bg-[var(--theme-surface-light)] border-[var(--theme-border-soft)] text-[var(--theme-text-main)] hover:border-[var(--theme-border-accent)]'
-                            }`}
-                          >
-                            <span className="inline-flex items-center gap-1.5 min-w-0">
-                              <span className={`w-2 h-2 rounded-full shrink-0 ${item.dot}`} />
-                              <span className="truncate">{item.label}</span>
-                            </span>
-                            <span className="font-extrabold tabular-nums">{item.count}</span>
-                          </button>
-                        );
-                      })}
-                    </div>
-
-                    {/* Search & Filters Row (hidden on mobile until search icon toggled) */}
-                    <div
-                      className={`${
-                        mobileFiltersOpen ? 'grid' : 'hidden'
-                      } md:grid w-full grid-cols-1 md:grid-cols-12 gap-2 items-center`}
-                    >
+                    <div className="grid w-full grid-cols-1 md:grid-cols-12 gap-2 items-center">
                       <div className="md:col-span-5 relative">
                         <input
                           type="text"
@@ -2122,7 +1970,7 @@ export default function App() {
                   </div>
 
                   {/* Rooms Grid / Grouped by Floor */}
-                  <div className="flex-1 p-3 sm:p-5">
+                  <div className="flex-1 p-2 sm:p-5">
                   {hasActiveFilter && (() => {
                     const activeLabel = searchQuery.trim()
                       ? `${t.dashSearchPh.split(' ')[0]}: "${searchQuery.trim()}"`
@@ -2226,18 +2074,33 @@ export default function App() {
                       key={rm.id}
                       type="button"
                       onClick={() => setSelectedRoom(rm)}
-                      className={`room-card ${cardVariant} p-4 text-start flex flex-col justify-between gap-2`}
+                      className={`room-card ${cardVariant} p-2 sm:p-4 min-h-[76px] sm:min-h-0 text-center sm:text-start flex flex-col items-center sm:items-stretch justify-center sm:justify-between gap-1.5 sm:gap-2 min-w-0`}
                     >
-                      <div className="w-full">
-                        <div className="flex justify-between items-center gap-2 mb-1.5">
-                          <h5 className="text-lg font-extrabold mb-0 tabular-nums">
-                            {t.publicRoomUnit} {rm.number}
+                      <div className="w-full min-w-0">
+                        <div className="flex flex-col sm:flex-row justify-center sm:justify-between items-center gap-1 sm:gap-2 sm:mb-1.5">
+                          <h5 className="text-base sm:text-lg font-extrabold mb-0 tabular-nums leading-tight">
+                            <span className="hidden sm:inline">{t.publicRoomUnit} </span>
+                            {rm.number}
                           </h5>
-                          <span className={`px-2.5 py-0.5 rounded-lg text-[11px] font-extrabold ${badgeCls}`}>
+                          <span className={`px-1.5 sm:px-2.5 py-0.5 rounded-lg text-[10px] sm:text-[11px] font-extrabold leading-tight max-w-full truncate ${badgeCls}`}>
                             {statusLabel}
                           </span>
                         </div>
 
+                        {isOcc && (
+                          <div className="sm:hidden mt-1 w-full min-w-0 space-y-0.5 text-center">
+                            <div className="text-[10px] font-bold leading-tight truncate text-[var(--theme-text-main)]">
+                              {rm.guestName || t.dashResidentFallback}
+                            </div>
+                            {rm.companyName && (
+                              <div className="text-[9px] font-extrabold leading-tight truncate px-1 py-0.5 rounded bg-teal-600/15 text-teal-800 dark:text-teal-200 border border-teal-500/25">
+                                {rm.companyName}
+                              </div>
+                            )}
+                          </div>
+                        )}
+
+                        <div className="hidden sm:block">
                         <div className="text-xs font-semibold text-[var(--theme-text-muted)] mb-2 flex flex-wrap items-center gap-x-1.5 gap-y-0.5">
                           <span>
                             {trType(rm.type)} • {tf('publicBedsCountLabel', { beds: rm.beds })}
@@ -2323,6 +2186,7 @@ export default function App() {
                             </span>
                           </div>
                         )}
+                        </div>
                       </div>
                     </button>
                   );
@@ -2394,7 +2258,7 @@ export default function App() {
                             </button>
                             {isExpanded && (
                               <div
-                                className={`border-t border-[var(--theme-border-soft)] p-3.5 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3.5 ${
+                                className={`border-t border-[var(--theme-border-soft)] p-2 sm:p-3.5 grid grid-cols-3 sm:grid-cols-2 lg:grid-cols-3 gap-2 sm:gap-3.5 ${
                                   sidebarCollapsed
                                     ? 'xl:grid-cols-4 2xl:grid-cols-5'
                                     : 'xl:grid-cols-4'
@@ -2412,7 +2276,7 @@ export default function App() {
 
                 return (
                   <div
-                    className={`grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3.5 ${
+                    className={`grid grid-cols-3 sm:grid-cols-2 lg:grid-cols-3 gap-2 sm:gap-3.5 ${
                       sidebarCollapsed ? 'xl:grid-cols-4 2xl:grid-cols-5' : 'xl:grid-cols-4'
                     }`}
                   >
@@ -2453,55 +2317,9 @@ export default function App() {
           )}
         </main>
 
-        {/* System Footer (C2 Icon 30px + 009647701608277) */}
-        <SystemFooter brand={brand} />
-
-        {/* Mobile Bottom Navigation Bar */}
-        {showMobileBottomNav && (
-          <nav
-            className="md:hidden fixed bottom-0 inset-x-0 z-30 bg-[var(--app-surface)] border-t border-[var(--theme-border-soft)] pb-safe shadow-lg"
-            aria-label={t.mainNavAria}
-          >
-            <div className="h-14 flex items-center justify-around px-2 text-[11px] font-bold">
-              <button
-                type="button"
-                onClick={() => setView('dashboard')}
-                className={`flex flex-col items-center justify-center gap-0.5 min-w-[64px] py-1 cursor-pointer ${
-                  view === 'dashboard'
-                    ? 'text-[var(--theme-accent-primary)]'
-                    : 'text-[var(--theme-text-muted)]'
-                }`}
-              >
-                <LayoutGrid className="w-5 h-5" />
-                <span>{t.navRooms}</span>
-              </button>
-              <button
-                type="button"
-                onClick={() => {
-                  setView('dashboard');
-                  setShowHotelMap(true);
-                }}
-                className="flex flex-col items-center justify-center gap-0.5 min-w-[64px] py-1 text-[var(--theme-text-muted)] cursor-pointer"
-              >
-                <MapIcon className="w-5 h-5" />
-                <span>{t.navMap}</span>
-              </button>
-              {currentUser?.role === 'ADMIN' && (
-                <button
-                  type="button"
-                  onClick={() => setView('admin')}
-                  className={`flex flex-col items-center justify-center gap-0.5 min-w-[64px] py-1 cursor-pointer ${
-                    view === 'admin'
-                      ? 'text-[var(--theme-accent-primary)]'
-                      : 'text-[var(--theme-text-muted)]'
-                  }`}
-                >
-                  <Settings className="w-5 h-5" />
-                  <span>{t.navAdmin}</span>
-                </button>
-              )}
-            </div>
-          </nav>
+        {/* System Footer (C2 Icon 30px + 009647701608277) — rendered inside sidebar on dashboard */}
+        {!(view === 'dashboard' && appState && currentUser) && (
+          <SystemFooter brand={brand} onOpenGuide={() => setShowGuideOverlay(true)} />
         )}
 
       {/* Room Detail Modal */}
@@ -2690,6 +2508,27 @@ export default function App() {
         showAlert={showAlert}
       />
         </Suspense>
+      )}
+
+      {/* Persistent On-Demand Welcome Guide Overlay (starts from Slide 1, never alters setup or auth) */}
+      {showGuideOverlay && (
+        <div
+          className="fixed inset-0 z-[90] overflow-y-auto bg-[var(--theme-bg-mid)]/96 backdrop-blur-sm py-3 sm:py-6"
+          role="dialog"
+          aria-modal="true"
+          onClick={() => setShowGuideOverlay(false)}
+        >
+          <div className="min-h-full flex items-start sm:items-center justify-center">
+            <div className="w-full" onClick={(e) => e.stopPropagation()}>
+              <Suspense fallback={null}>
+                <HotelSetupShowcase
+                  mode="overlay"
+                  onComplete={() => setShowGuideOverlay(false)}
+                />
+              </Suspense>
+            </div>
+          </div>
+        </div>
       )}
 
       {/* Global Alert */}

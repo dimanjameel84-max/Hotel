@@ -335,7 +335,7 @@ export const GuestServicePortal: React.FC<Props> = ({
         onClick={(e) => e.stopPropagation()}
       >
         {/* Header */}
-        <div className="flex items-center justify-between gap-2 px-5 py-3.5 bg-[var(--theme-accent-primary)] text-white shrink-0">
+        <div className="flex items-center justify-between gap-2 px-5 py-3.5 [background:var(--theme-banner-grad)] text-white shrink-0">
           <div className="flex items-center gap-2.5 min-w-0">
             <BellRing className="w-5 h-5 shrink-0" />
             <div className="min-w-0">

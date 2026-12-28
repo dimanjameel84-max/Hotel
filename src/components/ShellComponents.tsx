@@ -67,10 +67,11 @@ export const HotelLogo: React.FC<{
 export const ProgramIconImg: React.FC<{
   brand?: Partial<HotelBrandInfo> | null;
   className?: string;
-}> = ({ className = 'program-footer-icon' }) => {
+  showSupportPhone?: boolean;
+}> = ({ className = 'program-footer-icon', showSupportPhone = false }) => {
   const [src, setSrc] = useState<string>(PROGRAM_ICON_URL);
 
-  return (
+  const img = (
     <img
       src={src}
       alt="RTM"
@@ -80,6 +81,20 @@ export const ProgramIconImg: React.FC<{
       }}
       className={className}
     />
+  );
+
+  if (!showSupportPhone) return img;
+
+  return (
+    <div className="inline-flex flex-col items-center gap-0.5">
+      {img}
+      <span
+        dir="ltr"
+        className="text-[8px] font-bold font-mono-nums leading-none tracking-tight text-slate-500"
+      >
+        {PROGRAM_SUPPORT_PHONE_DISPLAY}
+      </span>
+    </div>
   );
 };
 
@@ -170,7 +185,7 @@ export const PWAInstallControl: React.FC<{
             className="w-full max-w-md rounded-[18px] bg-[var(--app-surface)] text-[var(--theme-text-main)] border border-[var(--theme-border-soft)] shadow-2xl overflow-hidden"
             onClick={(e) => e.stopPropagation()}
           >
-            <div className="flex items-center justify-between px-5 py-4 bg-[#0f172a] text-white">
+            <div className="flex items-center justify-between px-5 py-4 [background:var(--theme-banner-grad)] text-white">
               <h5 className="font-bold text-base mb-0">{t.pwaInstallModalTitle}</h5>
               <button
                 type="button"
@@ -186,14 +201,14 @@ export const PWAInstallControl: React.FC<{
                 <HotelIconImg
                   brand={brand}
                   alt={hotelName || t.defaultBrandTitle}
-                  className="w-[76px] h-[76px] rounded-[18px] object-cover bg-[#0f172a] border-2 border-[#38bdf8] shadow-[0_6px_16px_rgba(14,165,233,0.28)]"
+                  className="w-[76px] h-[76px] rounded-[18px] object-cover bg-[var(--app-surface-subtle)] border-2 border-[var(--theme-border-accent)] shadow-md"
                 />
               </div>
               <h6 className="font-bold text-base text-[var(--theme-accent-primary)] mb-1">
                 {hotelName || t.defaultBrandTitle}
               </h6>
               <div>
-                <span className="inline-block px-3 py-1 rounded-lg text-xs font-bold bg-blue-600 text-white">
+                <span className="inline-block px-3 py-1 rounded-lg text-xs font-bold [background:var(--theme-btn-primary-grad)] text-white">
                   {deviceLabel}
                 </span>
               </div>
@@ -364,15 +379,15 @@ export const LanguageSwitcherButton: React.FC = () => {
                     }}
                     className={`w-full flex items-center justify-between px-3.5 py-2.5 rounded-xl border text-sm font-extrabold cursor-pointer transition text-start ${
                       active
-                        ? 'border-blue-600 bg-blue-50/90 text-slate-900 dark:border-slate-400 dark:bg-[#2b2f36] dark:text-white shadow-xs'
-                        : 'border-[var(--theme-border-soft)] bg-[var(--theme-surface-light)] text-[var(--theme-text-main)] hover:border-blue-400/70'
+                        ? 'border-[var(--theme-accent-primary)] bg-[var(--app-accent-soft)] text-[var(--theme-text-main)] shadow-xs'
+                        : 'border-[var(--theme-border-soft)] bg-[var(--theme-surface-light)] text-[var(--theme-text-main)] hover:border-[var(--theme-border-accent)]'
                     }`}
                   >
                     <span className="inline-flex items-center gap-3 min-w-0">
                       <LanguageFlagIcon langId={opt.id} />
                       <span className="truncate">{labelByLang[opt.id]}</span>
                     </span>
-                    <span className="w-4 flex items-center justify-center text-blue-600 dark:text-sky-400 shrink-0">
+                    <span className="w-4 flex items-center justify-center text-[var(--theme-accent-primary)] shrink-0">
                       {active ? <Check className="w-4 h-4" /> : null}
                     </span>
                   </button>
@@ -431,7 +446,7 @@ export const DocumentLangSelector: React.FC<{
               className={`px-2.5 py-1.5 rounded-lg text-[11px] font-extrabold cursor-pointer transition whitespace-nowrap ${
                 active
                   ? 'btn-grad-primary text-white shadow-xs'
-                  : 'bg-[var(--app-surface)] text-[var(--theme-text-main)] border border-[var(--theme-border-soft)] hover:border-blue-500/60'
+                  : 'bg-[var(--app-surface)] text-[var(--theme-text-main)] border border-[var(--theme-border-soft)] hover:border-[var(--theme-accent-primary)]'
               }`}
             >
               {shortTitle}
@@ -537,8 +552,8 @@ export const ThemeSwitcherButton: React.FC<{
                     }}
                     className={`w-full flex items-center justify-between px-3.5 py-2.5 rounded-xl border text-sm font-extrabold cursor-pointer transition ${
                       active
-                        ? 'border-blue-600 bg-blue-50/90 text-slate-900 dark:border-slate-400 dark:bg-[#2b2f36] dark:text-white shadow-xs'
-                        : 'border-[var(--theme-border-soft)] bg-[var(--theme-surface-light)] text-[var(--theme-text-main)] hover:border-blue-400/70'
+                        ? 'border-[var(--theme-accent-primary)] bg-[var(--app-accent-soft)] text-[var(--theme-text-main)] shadow-xs'
+                        : 'border-[var(--theme-border-soft)] bg-[var(--theme-surface-light)] text-[var(--theme-text-main)] hover:border-[var(--theme-border-accent)]'
                     }`}
                   >
                     <span className="inline-flex items-center gap-2.5">
@@ -547,7 +562,7 @@ export const ThemeSwitcherButton: React.FC<{
                     </span>
                     <span className="inline-flex items-center gap-2">
                       <span className={`w-2.5 h-2.5 rounded-sm ${it.swatch}`} />
-                      <span className="w-4 flex items-center justify-center text-blue-600 dark:text-sky-400">
+                      <span className="w-4 flex items-center justify-center text-[var(--theme-accent-primary)]">
                         {active ? <Check className="w-4 h-4" /> : null}
                       </span>
                     </span>
@@ -633,14 +648,37 @@ export const AlertModal: React.FC<{
 
 export const SystemFooter: React.FC<{
   brand?: Partial<HotelBrandInfo> | null;
-}> = ({ brand }) => {
+  onOpenGuide?: () => void;
+}> = ({ brand, onOpenGuide }) => {
+  const { lang } = useI18n();
+  const guideAria =
+    lang === 'en'
+      ? 'Open RTM interactive guide'
+      : lang === 'ckb' || lang === 'kmr'
+        ? 'کردنەوەی ڕێبەری سیستەمی RTM'
+        : 'فتح الدليل التعريفي لنظام RTM';
   return (
     <footer className="text-center py-4 mt-4 border-t border-[var(--theme-border-soft)] text-[var(--theme-text-muted)] text-xs">
       <div className="mb-1 flex items-center justify-center gap-2">
-        <ProgramIconImg
-          brand={brand}
-          className="program-footer-icon w-[30px] h-[30px]"
-        />
+        {onOpenGuide ? (
+          <button
+            type="button"
+            onClick={onOpenGuide}
+            aria-label={guideAria}
+            title={guideAria}
+            className="inline-flex items-center justify-center rounded-xl p-1 transition hover:scale-105 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--theme-accent-primary)] cursor-pointer"
+          >
+            <ProgramIconImg
+              brand={brand}
+              className="program-footer-icon w-[30px] h-[30px]"
+            />
+          </button>
+        ) : (
+          <ProgramIconImg
+            brand={brand}
+            className="program-footer-icon w-[30px] h-[30px]"
+          />
+        )}
       </div>
       <span className="text-[var(--theme-text-muted)] font-mono-nums font-bold">
         {PROGRAM_SUPPORT_PHONE_DISPLAY}

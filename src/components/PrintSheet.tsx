@@ -55,9 +55,11 @@ export const UnifiedPrintHeader: React.FC<{
   }, [brand.hotelBarcode, brand.appWebUrl]);
 
   if (logoOnly) {
+    const headerLang = lang || appLang;
     return (
       <div
         dir={dir}
+        lang={headerLang}
         className={`border-b-2 border-slate-900 text-center space-y-1 ${
           compact ? 'pb-2.5 mb-3' : 'pb-3.5 mb-4'
         }`}
@@ -82,37 +84,38 @@ export const UnifiedPrintHeader: React.FC<{
     );
   }
 
+  const hasAnyQr = Boolean(barcodeSrc || locationQrSrc);
+
   return (
     <div
       dir={dir}
+      lang={lang || appLang}
       className={`border-b-2 border-slate-900 ${compact ? 'pb-2.5 mb-3' : 'pb-3.5 mb-4'}`}
     >
-      <div className="flex flex-wrap items-start justify-center gap-x-4 gap-y-2.5 sm:flex-nowrap sm:justify-between sm:gap-3">
+      <div className="flex flex-nowrap items-start justify-between gap-2 sm:gap-3 print:gap-3 [.report-capture-card_&]:gap-3">
         {/* Start column: Hotel Barcode */}
-        <div
-          className={`w-[78px] sm:w-[88px] shrink-0 text-center order-2 sm:order-1 ${
-            barcodeSrc ? '' : 'hidden sm:block'
-          }`}
-        >
-          {barcodeSrc ? (
-            <>
-              <img
-                src={barcodeSrc}
-                alt={t.printHotelBarcodeAlt}
-                referrerPolicy="no-referrer"
-                className="w-[70px] h-[70px] sm:w-[74px] sm:h-[74px] max-w-full object-contain mx-auto rounded-lg border border-slate-300 bg-white p-1"
-              />
-              <div className="text-[9px] font-bold text-slate-600 mt-1 leading-tight">
-                {t.printWebsiteContact}
-              </div>
-            </>
-          ) : (
-            <div className="w-[74px]" />
-          )}
-        </div>
+        {hasAnyQr && (
+          <div className="w-[68px] sm:w-[88px] print:w-[88px] [.report-capture-card_&]:w-[88px] shrink-0 text-center">
+            {barcodeSrc ? (
+              <>
+                <img
+                  src={barcodeSrc}
+                  alt={t.printHotelBarcodeAlt}
+                  referrerPolicy="no-referrer"
+                  className="w-[64px] h-[64px] sm:w-[74px] sm:h-[74px] print:w-[74px] print:h-[74px] [.report-capture-card_&]:w-[74px] [.report-capture-card_&]:h-[74px] max-w-full object-contain mx-auto rounded-lg border border-slate-300 bg-white p-1"
+                />
+                <div className="text-[8.5px] sm:text-[9px] print:text-[9px] [.report-capture-card_&]:text-[9px] font-bold text-slate-600 mt-1 leading-tight">
+                  {t.printWebsiteContact}
+                </div>
+              </>
+            ) : (
+              <div className="w-full" />
+            )}
+          </div>
+        )}
 
         {/* Center column: Logo + Name + Contact */}
-        <div className="w-full min-w-0 sm:w-auto sm:flex-1 text-center space-y-1 order-1 sm:order-2">
+        <div className="min-w-0 flex-1 text-center space-y-1">
           <HotelLogo
             src={getEffectiveLogoSrc(brand)}
             alt={brand.hotelName}
@@ -163,26 +166,24 @@ export const UnifiedPrintHeader: React.FC<{
         </div>
 
         {/* End column: Hotel Map Location QR */}
-        <div
-          className={`w-[78px] sm:w-[88px] shrink-0 text-center order-3 sm:order-3 ${
-            locationQrSrc ? '' : 'hidden sm:block'
-          }`}
-        >
-          {locationQrSrc ? (
-            <>
-              <img
-                src={locationQrSrc}
-                alt={t.printLocationQrAlt}
-                className="w-[70px] h-[70px] sm:w-[74px] sm:h-[74px] max-w-full object-contain mx-auto rounded-lg border border-slate-300 bg-white p-1"
-              />
-              <div className="text-[9px] font-bold text-slate-600 mt-1 leading-tight">
-                {t.printLocationLabel}
-              </div>
-            </>
-          ) : (
-            <div className="w-[74px]" />
-          )}
-        </div>
+        {hasAnyQr && (
+          <div className="w-[68px] sm:w-[88px] print:w-[88px] [.report-capture-card_&]:w-[88px] shrink-0 text-center">
+            {locationQrSrc ? (
+              <>
+                <img
+                  src={locationQrSrc}
+                  alt={t.printLocationQrAlt}
+                  className="w-[64px] h-[64px] sm:w-[74px] sm:h-[74px] print:w-[74px] print:h-[74px] [.report-capture-card_&]:w-[74px] [.report-capture-card_&]:h-[74px] max-w-full object-contain mx-auto rounded-lg border border-slate-300 bg-white p-1"
+                />
+                <div className="text-[8.5px] sm:text-[9px] print:text-[9px] [.report-capture-card_&]:text-[9px] font-bold text-slate-600 mt-1 leading-tight">
+                  {t.printLocationLabel}
+                </div>
+              </>
+            ) : (
+              <div className="w-full" />
+            )}
+          </div>
+        )}
       </div>
     </div>
   );
@@ -338,7 +339,7 @@ export const PrintSheet: React.FC<{ payload: PrintPayload | null }> = ({ payload
   const { dir, t, tf, trPayment, trStatus, trType } = getI18nForLang(activeLang);
 
   return (
-    <div id="direct-print-sheet" dir={dir} className="p-4 text-slate-900 bg-white">
+    <div id="direct-print-sheet" dir={dir} lang={activeLang} className="p-4 text-slate-900 bg-white">
       {(payload.kind === 'invoice' || payload.kind === 'payment_receipt') && (
         <div className="max-w-lg mx-auto">
           <UnifiedPrintHeader
@@ -364,7 +365,7 @@ export const PrintSheet: React.FC<{ payload: PrintPayload | null }> = ({ payload
             ))}
           </div>
           <div className="text-center mt-6 pt-3 border-t border-slate-300 space-y-1">
-            <ProgramIconImg brand={payload.brand} className="program-footer-icon mx-auto" />
+            <ProgramIconImg brand={payload.brand} className="program-footer-icon mx-auto" showSupportPhone />
             <div className="text-xs text-slate-600">{payload.printedAt}</div>
           </div>
         </div>
@@ -433,7 +434,7 @@ export const PrintSheet: React.FC<{ payload: PrintPayload | null }> = ({ payload
             })}
           </div>
           <div className="text-center mt-4 pt-2 border-t border-slate-300">
-            <ProgramIconImg className="program-footer-icon mx-auto" />
+            <ProgramIconImg className="program-footer-icon mx-auto" showSupportPhone />
           </div>
         </div>
       )}
@@ -483,7 +484,7 @@ export const PrintSheet: React.FC<{ payload: PrintPayload | null }> = ({ payload
             </div>
           </div>
           <div className="text-center mt-4 pt-2 border-t border-slate-300">
-            <ProgramIconImg className="program-footer-icon mx-auto" />
+            <ProgramIconImg className="program-footer-icon mx-auto" showSupportPhone />
           </div>
         </div>
       )}
@@ -580,7 +581,7 @@ export const PrintSheet: React.FC<{ payload: PrintPayload | null }> = ({ payload
             </tfoot>
           </table>
           <div className="text-center pt-1.5 border-t border-slate-300">
-            <ProgramIconImg className="program-footer-icon mx-auto" />
+            <ProgramIconImg className="program-footer-icon mx-auto" showSupportPhone />
           </div>
         </div>
       )}
@@ -730,7 +731,7 @@ export const PrintSheet: React.FC<{ payload: PrintPayload | null }> = ({ payload
             </tfoot>
           </table>
           <div className="text-center pt-1.5 border-t border-slate-300">
-            <ProgramIconImg className="program-footer-icon mx-auto" />
+            <ProgramIconImg className="program-footer-icon mx-auto" showSupportPhone />
           </div>
         </div>
       )}
@@ -829,7 +830,7 @@ export const PrintSheet: React.FC<{ payload: PrintPayload | null }> = ({ payload
           </div>
 
           <div className="text-center pt-1.5 border-t border-slate-300">
-            <ProgramIconImg className="program-footer-icon mx-auto" />
+            <ProgramIconImg className="program-footer-icon mx-auto" showSupportPhone />
           </div>
         </div>
       )}
@@ -907,7 +908,7 @@ export const PrintSheet: React.FC<{ payload: PrintPayload | null }> = ({ payload
           </table>
 
           <div className="text-center pt-2 border-t border-slate-300">
-            <ProgramIconImg className="program-footer-icon mx-auto" />
+            <ProgramIconImg className="program-footer-icon mx-auto" showSupportPhone />
           </div>
         </div>
       )}
@@ -1035,7 +1036,7 @@ export const PrintSheet: React.FC<{ payload: PrintPayload | null }> = ({ payload
           )}
 
           <div className="text-center pt-2 border-t border-slate-300">
-            <ProgramIconImg className="program-footer-icon mx-auto" />
+            <ProgramIconImg className="program-footer-icon mx-auto" showSupportPhone />
           </div>
         </div>
       )}
@@ -1123,7 +1124,7 @@ export const PrintSheet: React.FC<{ payload: PrintPayload | null }> = ({ payload
           </div>
 
           <div className="text-center pt-2 border-t border-slate-300">
-            <ProgramIconImg className="program-footer-icon mx-auto" />
+            <ProgramIconImg className="program-footer-icon mx-auto" showSupportPhone />
           </div>
         </div>
       )}
@@ -1190,7 +1191,7 @@ export const PrintSheet: React.FC<{ payload: PrintPayload | null }> = ({ payload
           </table>
 
           <div className="text-center pt-2 border-t border-slate-300">
-            <ProgramIconImg className="program-footer-icon mx-auto" />
+            <ProgramIconImg className="program-footer-icon mx-auto" showSupportPhone />
           </div>
         </div>
       )}

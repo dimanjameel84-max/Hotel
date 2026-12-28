@@ -202,6 +202,19 @@ body {
   font-variant-numeric: tabular-nums;
 }
 
+/* Kurdish (Badini & Sorani) exclusive font: Segoe UI */
+:is(html[lang="ckb"], html[lang="kmr"]),
+:is(html[lang="ckb"], html[lang="kmr"]) body,
+:is(html[lang="ckb"], html[lang="kmr"]) body :is(*, *::before, *::after):not(:is([lang="ar"], [lang="en"], [lang="ar"] *, [lang="en"] *)),
+:is([lang="ckb"], [lang="kmr"]),
+:is([lang="ckb"], [lang="kmr"]) :is(*, *::before, *::after):not(:is([lang="ar"], [lang="en"], [lang="ar"] *, [lang="en"] *)) {
+  font-family: 'Segoe UI', sans-serif !important;
+}
+
+:where([lang="ar"], [lang="en"]):not(html) {
+  font-family: 'Cairo', system-ui, -apple-system, sans-serif;
+}
+
 .tabular-nums {
   font-variant-numeric: tabular-nums;
 }
@@ -1294,19 +1307,12 @@ body[data-color-theme="dark"] .theme-toggle-bar {
 .hotel-theme-modal-box {
   width: 100%;
   max-width: 340px;
-  background: #ffffff;
-  color: #0f172a;
+  background: var(--app-surface);
+  color: var(--theme-text-main);
   border-radius: 18px;
-  border: 1px solid #cbd5e1;
+  border: 1px solid var(--theme-border-soft);
   box-shadow: 0 22px 48px rgba(15, 23, 42, 0.28);
   overflow: hidden;
-}
-
-body[data-theme="dark"] .hotel-theme-modal-box,
-body[data-color-theme="dark"] .hotel-theme-modal-box {
-  background: #24272d;
-  color: #e8eaed;
-  border-color: #4b515b;
 }
 
 .dev-btn-corner {
@@ -1525,4 +1531,92 @@ body[data-theme="dark"] .rtm-sync-overlay {
   }
 }
 
+/* =========================================================
+   Welcome Guide / Onboarding Slideshow Transitions
+   ========================================================= */
+@keyframes rtmSlideEnterFromEnd {
+  0% {
+    opacity: 0;
+    transform: translateX(22px) scale(0.99);
+  }
+  100% {
+    opacity: 1;
+    transform: translateX(0) scale(1);
+  }
+}
 
+@keyframes rtmSlideEnterFromStart {
+  0% {
+    opacity: 0;
+    transform: translateX(-22px) scale(0.99);
+  }
+  100% {
+    opacity: 1;
+    transform: translateX(0) scale(1);
+  }
+}
+
+@keyframes rtmGuideVisualPop {
+  0% {
+    opacity: 0;
+    transform: translateY(8px) scale(0.985);
+  }
+  100% {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+@keyframes rtmGuideTextFade {
+  0% {
+    opacity: 0;
+    transform: translateY(6px);
+  }
+  100% {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+.rtm-slide-next {
+  animation: rtmSlideEnterFromEnd 0.34s cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+.rtm-slide-prev {
+  animation: rtmSlideEnterFromStart 0.34s cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+html[dir="rtl"] .rtm-slide-next {
+  animation-name: rtmSlideEnterFromStart;
+}
+
+html[dir="rtl"] .rtm-slide-prev {
+  animation-name: rtmSlideEnterFromEnd;
+}
+
+.rtm-guide-visual {
+  animation: rtmGuideVisualPop 0.42s cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+.rtm-guide-text-1 {
+  animation: rtmGuideTextFade 0.32s cubic-bezier(0.22, 1, 0.36, 1) 0.05s both;
+}
+
+.rtm-guide-text-2 {
+  animation: rtmGuideTextFade 0.32s cubic-bezier(0.22, 1, 0.36, 1) 0.1s both;
+}
+
+.rtm-guide-text-3 {
+  animation: rtmGuideTextFade 0.32s cubic-bezier(0.22, 1, 0.36, 1) 0.16s both;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .rtm-slide-next,
+  .rtm-slide-prev,
+  .rtm-guide-visual,
+  .rtm-guide-text-1,
+  .rtm-guide-text-2,
+  .rtm-guide-text-3 {
+    animation: none !important;
+  }
+}

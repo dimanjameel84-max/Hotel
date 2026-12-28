@@ -186,7 +186,7 @@ export const ServiceRequestsModal: React.FC<Props> = ({
         onClick={(e) => e.stopPropagation()}
       >
         {/* Header */}
-        <div className="flex items-center justify-between gap-2 px-5 py-3.5 bg-[var(--theme-accent-primary)] text-white shrink-0">
+        <div className="flex items-center justify-between gap-2 px-5 py-3.5 [background:var(--theme-banner-grad)] text-white shrink-0">
           <div className="flex items-center gap-2 min-w-0">
             <BellRing className="w-5 h-5 shrink-0" />
             <h5 className="font-extrabold text-sm sm:text-base mb-0 truncate">
@@ -225,7 +225,7 @@ export const ServiceRequestsModal: React.FC<Props> = ({
                 onClick={() => setTab(tb.key)}
                 className={`px-3 py-1.5 rounded-lg text-xs font-extrabold cursor-pointer transition tabular-nums ${
                   tab === tb.key
-                    ? 'bg-[var(--theme-accent-primary)] text-white'
+                    ? 'btn-grad-primary text-white'
                     : 'bg-[var(--theme-surface-light)] border border-[var(--theme-border-soft)] text-[var(--theme-text-main)]'
                 }`}
               >
@@ -306,7 +306,7 @@ export const ServiceRequestsModal: React.FC<Props> = ({
                 >
                   <div className="flex items-center justify-between gap-2 flex-wrap">
                     <div className="flex items-center gap-2 flex-wrap">
-                      <span className="px-2.5 py-0.5 rounded-lg bg-[var(--theme-accent-primary)] text-white text-xs font-extrabold font-mono-nums">
+                      <span className="px-2.5 py-0.5 rounded-lg [background:var(--theme-btn-primary-grad)] text-white text-xs font-extrabold font-mono-nums">
                         {t.publicRoomUnit} {req.roomNumber}
                       </span>
                       <span className="inline-flex items-center gap-1 text-xs font-extrabold">

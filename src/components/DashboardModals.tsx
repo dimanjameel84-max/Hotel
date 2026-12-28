@@ -582,7 +582,7 @@ export const HotelMapModal: React.FC<{
   onClose: () => void;
   onPrint: (payload: PrintPayload) => void;
 }> = ({ open, rooms, brand, onClose, onPrint }) => {
-  const { t, tf, trStatus, trType, lang } = useI18n();
+  const { t, trStatus, lang } = useI18n();
   const [docLang, setDocLang] = useState<AppLanguage>(lang);
   const captureRef = useRef<HTMLDivElement>(null);
 
@@ -635,7 +635,7 @@ export const HotelMapModal: React.FC<{
         ? `${r.guestName || ''} (${r.companyName})`
         : r.guestName || ''
       : r.bookingCustomer
-        ? `${t.dashBookingPill} ${r.bookingCustomer}`
+        ? `${docI18n.t.dashBookingPill} ${r.bookingCustomer}`
         : '';
 
     return {
@@ -649,12 +649,6 @@ export const HotelMapModal: React.FC<{
       bookingCustomer: r.bookingCustomer,
     };
   });
-
-  const renderTileBadge = (rm: (typeof mappedRooms)[number]) => {
-    if (rm.category === 'maint') return t.statusMaintShort;
-    if (rm.category === 'clean') return t.statusCleanShort;
-    return trStatus(rm.status);
-  };
 
   const renderDocTileBadge = (rm: (typeof mappedRooms)[number]) => {
     if (rm.category === 'maint') return docI18n.t.statusMaintShort;
@@ -672,10 +666,10 @@ export const HotelMapModal: React.FC<{
           className="w-full sm:max-w-5xl max-h-[92vh] flex flex-col rounded-t-3xl sm:rounded-[18px] bg-[var(--app-surface)] text-[var(--theme-text-main)] border border-[var(--theme-border-soft)] overflow-hidden shadow-2xl"
           onClick={(e) => e.stopPropagation()}
         >
-          <div className="flex items-center justify-between px-5 py-4 bg-[#0f172a] text-white">
+          <div className="flex items-center justify-between px-5 py-4 [background:var(--theme-banner-grad)] text-white">
             <div className="flex items-center gap-2 font-extrabold text-sm">
               <MapIcon className="w-4 h-4 text-amber-400" />
-              <span>{t.hotelMapHeader}</span>
+              <span>{docI18n.t.hotelMapHeader}</span>
             </div>
             <button
               type="button"
@@ -686,11 +680,11 @@ export const HotelMapModal: React.FC<{
               <X className="w-4 h-4" />
             </button>
           </div>
-          <div className="p-5 overflow-y-auto space-y-5">
+          <div dir={docI18n.dir} lang={docLang} className="p-5 overflow-y-auto space-y-5">
             <div className="grid grid-cols-2 sm:grid-cols-6 gap-2.5 text-center">
               <div className="p-2.5 rounded-xl border border-[var(--theme-border-soft)] bg-[var(--theme-surface-light)]">
                 <div className="text-[11px] text-[var(--theme-text-muted)] font-bold">
-                  {t.hotelMapTotalLabel}
+                  {docI18n.t.hotelMapTotalLabel}
                 </div>
                 <div className="text-xl font-extrabold text-[var(--theme-accent-primary)] tabular-nums">
                   {stats.total}
@@ -698,7 +692,7 @@ export const HotelMapModal: React.FC<{
               </div>
               <div className="p-2.5 rounded-xl border border-emerald-500 bg-emerald-50 dark:bg-emerald-950/35">
                 <div className="text-[11px] font-bold text-emerald-700 dark:text-emerald-300">
-                  {t.hotelMapAvailLabel}
+                  {docI18n.t.hotelMapAvailLabel}
                 </div>
                 <div className="text-xl font-extrabold text-emerald-600 dark:text-emerald-400 tabular-nums">
                   {stats.available}
@@ -706,7 +700,7 @@ export const HotelMapModal: React.FC<{
               </div>
               <div className="p-2.5 rounded-xl border border-rose-500 bg-rose-50 dark:bg-rose-950/35">
                 <div className="text-[11px] font-bold text-rose-700 dark:text-rose-300">
-                  {t.hotelMapOccLabel}
+                  {docI18n.t.hotelMapOccLabel}
                 </div>
                 <div className="text-xl font-extrabold text-rose-600 dark:text-rose-400 tabular-nums">
                   {stats.occupied}
@@ -714,7 +708,7 @@ export const HotelMapModal: React.FC<{
               </div>
               <div className="p-2.5 rounded-xl border border-amber-500 bg-amber-50 dark:bg-amber-950/35">
                 <div className="text-[11px] font-bold text-amber-700 dark:text-amber-300">
-                  {t.hotelMapResLabel}
+                  {docI18n.t.hotelMapResLabel}
                 </div>
                 <div className="text-xl font-extrabold text-amber-600 dark:text-amber-400 tabular-nums">
                   {stats.reserved}
@@ -722,24 +716,24 @@ export const HotelMapModal: React.FC<{
               </div>
               <div className="p-2.5 rounded-xl border border-sky-500 bg-sky-50 dark:bg-sky-950/35">
                 <div className="text-[11px] font-bold text-sky-700 dark:text-sky-300">
-                  {t.hotelMapCleanLabel}
+                  {docI18n.t.hotelMapCleanLabel}
                 </div>
                 <div className="text-xl font-extrabold text-sky-600 dark:text-sky-400 tabular-nums">
                   {stats.cleaning}
                 </div>
               </div>
-              <div className="p-2.5 rounded-xl border border-slate-500 bg-slate-100 dark:bg-slate-800/50">
-                <div className="text-[11px] font-bold text-slate-700 dark:text-slate-300">
-                  {t.hotelMapMaintLabel}
+              <div className="p-2.5 rounded-xl border border-[var(--theme-border-accent)] bg-[var(--theme-surface-light)]">
+                <div className="text-[11px] font-bold text-[var(--theme-text-muted)]">
+                  {docI18n.t.hotelMapMaintLabel}
                 </div>
-                <div className="text-xl font-extrabold text-slate-700 dark:text-slate-300 tabular-nums">
+                <div className="text-xl font-extrabold text-[var(--theme-text-main)] tabular-nums">
                   {stats.maintenance}
                 </div>
               </div>
             </div>
 
             <div>
-              <h6 className="font-bold text-sm mb-3">{t.hotelMapRoomsGridTitle}</h6>
+              <h6 className="font-bold text-sm mb-3">{docI18n.t.hotelMapRoomsGridTitle}</h6>
               <div className="grid grid-cols-2 sm:grid-cols-4 md:grid-cols-5 gap-2.5">
                 {mappedRooms.map((rm) => {
                   const tileCls =
@@ -756,10 +750,10 @@ export const HotelMapModal: React.FC<{
                     <div key={rm.number} className={`map-tile ${tileCls} text-xs space-y-1`}>
                       <div className="flex justify-between items-center font-extrabold">
                         <span>{rm.number}</span>
-                        <span>{renderTileBadge(rm)}</span>
+                        <span>{renderDocTileBadge(rm)}</span>
                       </div>
                       <div className="text-[11px] text-[var(--theme-text-muted)]">
-                        {trType(rm.type)} · {rm.beds}
+                        {docI18n.trType(rm.type)} · {rm.beds}
                       </div>
                       {rm.subtitle && (
                         <div className="font-bold truncate text-[11px]">{rm.subtitle}</div>
@@ -818,7 +812,7 @@ export const HotelMapModal: React.FC<{
 
       {/* Off-screen PNG capture */}
       <div className="fixed -left-[9999px] top-0 pointer-events-none" aria-hidden="true">
-        <div ref={captureRef} dir={docI18n.dir} className="report-capture-card">
+        <div ref={captureRef} dir={docI18n.dir} lang={docLang} className="report-capture-card">
           <UnifiedPrintHeader
             lang={docLang}
             brand={brand}
@@ -877,7 +871,7 @@ export const HotelMapModal: React.FC<{
             })}
           </div>
           <div className="text-center mt-4 pt-2 border-t border-slate-300">
-            <ProgramIconImg className="program-footer-icon mx-auto" />
+            <ProgramIconImg className="program-footer-icon mx-auto" showSupportPhone />
           </div>
         </div>
       </div>
@@ -1014,7 +1008,7 @@ export const CompanyGroupReportModal: React.FC<{
 
       {/* Off-screen PNG capture */}
       <div className="fixed -left-[9999px] top-0 pointer-events-none" aria-hidden="true">
-        <div ref={captureRef} dir={docI18n.dir} className="report-capture-card">
+        <div ref={captureRef} dir={docI18n.dir} lang={docLang} className="report-capture-card">
           <UnifiedPrintHeader
             lang={docLang}
             brand={brand}
@@ -1060,7 +1054,7 @@ export const CompanyGroupReportModal: React.FC<{
             </div>
           </div>
           <div className="text-center mt-4 pt-2 border-t border-slate-300">
-            <ProgramIconImg className="program-footer-icon mx-auto" />
+            <ProgramIconImg className="program-footer-icon mx-auto" showSupportPhone />
           </div>
         </div>
       </div>
@@ -1329,7 +1323,7 @@ export const ArchivedGroupsModal: React.FC<{
       {/* Off-screen PNG capture for Archived Group */}
       {captureData && (
         <div className="fixed -left-[9999px] top-0 pointer-events-none" aria-hidden="true">
-          <div ref={captureRef} dir={docI18n.dir} className="report-capture-card">
+          <div ref={captureRef} dir={docI18n.dir} lang={docLang} className="report-capture-card">
             <UnifiedPrintHeader
               lang={docLang}
               brand={brand}
@@ -1374,7 +1368,7 @@ export const ArchivedGroupsModal: React.FC<{
               </div>
             </div>
             <div className="text-center mt-4 pt-2 border-t border-slate-300">
-              <ProgramIconImg className="program-footer-icon mx-auto" />
+              <ProgramIconImg className="program-footer-icon mx-auto" showSupportPhone />
             </div>
           </div>
         </div>

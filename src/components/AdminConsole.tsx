@@ -109,23 +109,21 @@ function firstDayOfMonthIso(): string {
 
 export const AdminConsole: React.FC<Props> = ({
   appState,
-  theme,
-  onThemeChange,
   onStateUpdated,
   onGoToDashboard,
   onPrint,
   showAlert,
   openServiceRequestsCount = 0,
 }) => {
-  const { t, tf, lang, isRtl, trStatus, trType, trPayment, trError } = useI18n();
-  const [docLang, setDocLang] = useState<AppLanguage>(lang === 'en' ? 'en' : 'ar');
+  const { t, tf, lang, isRtl, trStatus, trType, trError } = useI18n();
+  const [docLang, setDocLang] = useState<AppLanguage>(lang);
   const [busy, setBusy] = useState(false);
   const [showFirebaseData, setShowFirebaseData] = useState(false);
   const [showHotelLinkCard, setShowHotelLinkCard] = useState(false);
   const [showActivationCard, setShowActivationCard] = useState(false);
 
   useEffect(() => {
-    setDocLang(lang === 'en' ? 'en' : 'ar');
+    setDocLang(lang);
   }, [lang]);
 
   const docI18n = getI18nForLang(docLang);
@@ -2926,7 +2924,7 @@ export const AdminConsole: React.FC<Props> = ({
                   disabled={editRoom.status === 'مشغولة'}
                   checked={editRoom.isMaintenance}
                   onChange={(e) => setEditRoom({ ...editRoom, isMaintenance: e.target.checked })}
-                  className="w-4 h-4 accent-slate-700"
+                  className="w-4 h-4 accent-[var(--theme-accent-primary)]"
                 />
                 <span>
                   {t.adminRoomMaintCheck}{' '}
@@ -3250,7 +3248,7 @@ export const AdminConsole: React.FC<Props> = ({
                   </div>
                 )}
 
-                <DocumentLangSelector value={docLang} onChange={setDocLang} compact bilingualOnly />
+                <DocumentLangSelector value={docLang} onChange={setDocLang} compact />
               </div>
 
               <div className="flex flex-wrap items-end gap-2">
@@ -3583,7 +3581,7 @@ export const AdminConsole: React.FC<Props> = ({
             </div>
 
             {/* Modal Scrollable Body */}
-            <div className="flex-1 overflow-y-auto p-4 sm:p-5 space-y-4">
+            <div dir={docI18n.dir} lang={docLang} className="flex-1 overflow-y-auto p-4 sm:p-5 space-y-4">
               {busy && !reportData ? (
                 <div className="py-14 text-center text-sm font-bold text-[var(--theme-text-muted)]">
                   {t.auditLoadingMsg}
@@ -3597,7 +3595,7 @@ export const AdminConsole: React.FC<Props> = ({
                   {reportData.activeAdvanceTotal !== undefined &&
                     reportData.activeAdvanceTotal > 0 && (
                       <div className="p-3 rounded-xl border border-sky-400/50 bg-sky-50 dark:bg-sky-950/30 text-xs font-bold text-sky-800 dark:text-sky-200 tabular-nums">
-                        {tf('adminAdvancePaymentsLine', {
+                        {docI18n.tf('adminAdvancePaymentsLine', {
                           amount: reportData.activeAdvanceTotal.toLocaleString(),
                         })}
                       </div>
@@ -3606,17 +3604,17 @@ export const AdminConsole: React.FC<Props> = ({
                     <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
                       {(reportData.totalLatePenalty || 0) > 0 && (
                         <div className="flex items-center justify-between p-2.5 px-3 rounded-xl border border-amber-400/50 bg-amber-50 dark:bg-amber-950/30 text-xs font-bold text-amber-800 dark:text-amber-200 tabular-nums">
-                          <span>{t.reportLatePenaltiesLabel}</span>
+                          <span>{docI18n.t.reportLatePenaltiesLabel}</span>
                           <span>
-                            {Number(reportData.totalLatePenalty || 0).toLocaleString()} {t.currencyIqd}
+                            {Number(reportData.totalLatePenalty || 0).toLocaleString()} {docI18n.t.currencyIqd}
                           </span>
                         </div>
                       )}
                       {(reportData.totalFines || 0) > 0 && (
                         <div className="flex items-center justify-between p-2.5 px-3 rounded-xl border border-rose-400/50 bg-rose-50 dark:bg-rose-950/30 text-xs font-bold text-rose-800 dark:text-rose-200 tabular-nums">
-                          <span>{t.reportFinesLabel}</span>
+                          <span>{docI18n.t.reportFinesLabel}</span>
                           <span>
-                            {Number(reportData.totalFines || 0).toLocaleString()} {t.currencyIqd}
+                            {Number(reportData.totalFines || 0).toLocaleString()} {docI18n.t.currencyIqd}
                           </span>
                         </div>
                       )}
@@ -3626,61 +3624,61 @@ export const AdminConsole: React.FC<Props> = ({
                   {/* Vertical Column Charts: Payment Methods & Room Revenues */}
                   <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
                     <VerticalColumnChart
-                      title={t.chartPaymentMixTitle}
-                      currencySuffix={t.currencyIqd}
-                      emptyLabel={t.expNoExpenses}
+                      title={docI18n.t.chartPaymentMixTitle}
+                      currencySuffix={docI18n.t.currencyIqd}
+                      emptyLabel={docI18n.t.expNoExpenses}
                       items={PAYMENT_KEYS.map((k, idx) => ({
-                        label: trPayment(k),
+                        label: docI18n.trPayment(k),
                         value: Number(reportData.paymentSummary?.[k] || 0),
                         color: CHART_PALETTE[idx % CHART_PALETTE.length],
                       }))}
                     />
                     <VerticalColumnChart
-                      title={t.chartRevenueByRoomTitle}
-                      currencySuffix={t.currencyIqd}
-                      emptyLabel={t.expNoExpenses}
+                      title={docI18n.t.chartRevenueByRoomTitle}
+                      currencySuffix={docI18n.t.currencyIqd}
+                      emptyLabel={docI18n.t.expNoExpenses}
                       items={reportData.rooms
                         .filter((r) => r.totalAmount > 0)
                         .sort((a, b) => b.totalAmount - a.totalAmount)
                         .slice(0, 8)
                         .map((r, idx) => ({
-                          label: `${t.publicRoomUnit} ${r.room} (${r.count})`,
+                          label: `${docI18n.t.publicRoomUnit} ${r.room} (${r.count})`,
                           value: Number(r.totalAmount || 0),
                           color: CHART_PALETTE[idx % CHART_PALETTE.length],
                         }))}
                     />
                   </div>
 
-                  <div className="overflow-x-auto rounded-xl border border-slate-200 dark:border-slate-700 bg-[var(--app-surface)]">
+                  <div className="overflow-x-auto rounded-xl border border-[var(--theme-border-soft)] bg-[var(--app-surface)]">
                     <table className="w-full text-center text-xs sm:text-sm">
-                      <thead className="bg-[#0f172a] text-white">
+                      <thead className="[background:var(--theme-banner-grad)] text-white">
                         <tr>
-                          <th className="py-2.5 px-3">{t.adminColRoomNumber}</th>
-                          <th className="py-2.5 px-3">{t.adminColOccCount}</th>
-                          <th className="py-2.5 px-3">{t.adminColCollected}</th>
+                          <th className="py-2.5 px-3">{docI18n.t.adminColRoomNumber}</th>
+                          <th className="py-2.5 px-3">{docI18n.t.adminColOccCount}</th>
+                          <th className="py-2.5 px-3">{docI18n.t.adminColCollected}</th>
                         </tr>
                       </thead>
                       <tbody className="divide-y divide-[var(--theme-border-soft)]">
                         {reportData.rooms.map((row) => (
                           <tr key={row.room} className="hover:bg-black/[0.02] dark:hover:bg-white/[0.03]">
                             <td className="py-2.5 px-3 font-bold">
-                              {t.publicRoomUnit} {row.room}
+                              {docI18n.t.publicRoomUnit} {row.room}
                             </td>
                             <td className="py-2.5 px-3 tabular-nums">{row.count}</td>
                             <td className="py-2.5 px-3 tabular-nums font-bold text-emerald-600 dark:text-emerald-400">
-                              {row.totalAmount.toLocaleString()} {t.currencyIqd}
+                              {row.totalAmount.toLocaleString()} {docI18n.t.currencyIqd}
                             </td>
                           </tr>
                         ))}
                       </tbody>
-                      <tfoot className="bg-slate-100 dark:bg-[#2b2f36] border-t-2 border-[#0f172a] font-extrabold">
+                      <tfoot className="bg-[var(--theme-surface-light)] border-t-2 border-[var(--theme-border-accent)] font-extrabold">
                         <tr>
-                          <td className="py-2.5 px-3">{t.printGrandTotalLabel}</td>
+                          <td className="py-2.5 px-3">{docI18n.t.printGrandTotalLabel}</td>
                           <td className="py-2.5 px-3 text-[var(--theme-accent-primary)] tabular-nums">
                             {reportData.grandTotalCount}
                           </td>
                           <td className="py-2.5 px-3 text-emerald-600 dark:text-emerald-400 tabular-nums">
-                            {reportData.grandTotalAmount.toLocaleString()} {t.currencyIqd}
+                            {reportData.grandTotalAmount.toLocaleString()} {docI18n.t.currencyIqd}
                           </td>
                         </tr>
                       </tfoot>
@@ -3693,7 +3691,7 @@ export const AdminConsole: React.FC<Props> = ({
                   <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 text-center">
                     <div className="p-3 rounded-xl border border-[var(--theme-border-soft)] bg-[var(--theme-surface-light)]">
                       <div className="text-xs font-bold text-[var(--theme-text-muted)]">
-                        {t.adminActiveStaffKpi}
+                        {docI18n.t.adminActiveStaffKpi}
                       </div>
                       <div className="text-lg font-extrabold tabular-nums mt-0.5">
                         {(reportData.employees || []).length}
@@ -3701,7 +3699,7 @@ export const AdminConsole: React.FC<Props> = ({
                     </div>
                     <div className="p-3 rounded-xl border border-[var(--theme-border-soft)] bg-[var(--theme-surface-light)]">
                       <div className="text-xs font-bold text-[var(--theme-text-muted)]">
-                        {t.adminTotalOpsKpi}
+                        {docI18n.t.adminTotalOpsKpi}
                       </div>
                       <div className="text-lg font-extrabold text-[var(--theme-accent-primary)] tabular-nums mt-0.5">
                         {reportData.grandTotalCount}
@@ -3709,21 +3707,21 @@ export const AdminConsole: React.FC<Props> = ({
                     </div>
                     <div className="p-3 rounded-xl border border-emerald-500/40 bg-emerald-50/70 dark:bg-emerald-950/30">
                       <div className="text-xs font-bold text-emerald-700 dark:text-emerald-300">
-                        {t.adminTotalProfitsKpi}
+                        {docI18n.t.adminTotalProfitsKpi}
                       </div>
                       <div className="text-lg font-extrabold text-emerald-700 dark:text-emerald-300 tabular-nums mt-0.5">
-                        {reportData.grandTotalAmount.toLocaleString()} {t.currencyIqd}
+                        {reportData.grandTotalAmount.toLocaleString()} {docI18n.t.currencyIqd}
                       </div>
                     </div>
                   </div>
 
                   {/* Employee Earnings Performance Vertical Column Chart */}
                   <VerticalColumnChart
-                    title={t.chartEmpPerformanceTitle}
-                    currencySuffix={t.currencyIqd}
-                    primaryLegend={t.printColEmpEarned}
-                    secondaryLegend={trPayment('نقدي')}
-                    emptyLabel={t.adminNoEmpProfits}
+                    title={docI18n.t.chartEmpPerformanceTitle}
+                    currencySuffix={docI18n.t.currencyIqd}
+                    primaryLegend={docI18n.t.printColEmpEarned}
+                    secondaryLegend={docI18n.trPayment('نقدي')}
+                    emptyLabel={docI18n.t.adminNoEmpProfits}
                     items={(reportData.employees || []).map((emp) => ({
                       label: `${emp.name} (${emp.count})`,
                       value: Number(emp.totalAmount || 0),
@@ -3734,26 +3732,26 @@ export const AdminConsole: React.FC<Props> = ({
                   />
 
                   {/* Employee Earnings + Salary/Advances/Leaves Table */}
-                  <div className="overflow-x-auto rounded-xl border border-slate-200 dark:border-slate-700 bg-[var(--app-surface)]">
+                  <div className="overflow-x-auto rounded-xl border border-[var(--theme-border-soft)] bg-[var(--app-surface)]">
                     <table className="w-full text-center text-xs sm:text-sm">
-                      <thead className="bg-[#0f172a] text-white">
+                      <thead className="[background:var(--theme-banner-grad)] text-white">
                         <tr>
                           <th className="py-2.5 px-2.5 w-10">#</th>
-                          <th className="py-2.5 px-2.5">{t.printColEmpName}</th>
-                          <th className="py-2.5 px-2.5">{t.printColEmpOps}</th>
-                          <th className="py-2.5 px-2.5">{trPayment('نقدي')}</th>
-                          <th className="py-2.5 px-2.5">{t.printColEmpOtherPay}</th>
-                          <th className="py-2.5 px-2.5">{t.acctEmpSalaryCol}</th>
-                          <th className="py-2.5 px-2.5">{t.acctEmpAdvancesCol}</th>
-                          <th className="py-2.5 px-2.5">{t.acctEmpLeavesCol}</th>
-                          <th className="py-2.5 px-2.5">{t.printColEmpEarned}</th>
+                          <th className="py-2.5 px-2.5">{docI18n.t.printColEmpName}</th>
+                          <th className="py-2.5 px-2.5">{docI18n.t.printColEmpOps}</th>
+                          <th className="py-2.5 px-2.5">{docI18n.trPayment('نقدي')}</th>
+                          <th className="py-2.5 px-2.5">{docI18n.t.printColEmpOtherPay}</th>
+                          <th className="py-2.5 px-2.5">{docI18n.t.acctEmpSalaryCol}</th>
+                          <th className="py-2.5 px-2.5">{docI18n.t.acctEmpAdvancesCol}</th>
+                          <th className="py-2.5 px-2.5">{docI18n.t.acctEmpLeavesCol}</th>
+                          <th className="py-2.5 px-2.5">{docI18n.t.printColEmpEarned}</th>
                         </tr>
                       </thead>
                       <tbody className="divide-y divide-[var(--theme-border-soft)]">
                         {!reportData.employees || reportData.employees.length === 0 ? (
                           <tr>
                             <td colSpan={9} className="py-8 text-[var(--theme-text-muted)]">
-                              {t.adminNoEmpProfits}
+                              {docI18n.t.adminNoEmpProfits}
                             </td>
                           </tr>
                         ) : (
@@ -3771,22 +3769,22 @@ export const AdminConsole: React.FC<Props> = ({
                                 <td className="py-2.5 px-2.5 font-extrabold">{emp.name}</td>
                                 <td className="py-2.5 px-2.5 tabular-nums font-bold">{emp.count}</td>
                                 <td className="py-2.5 px-2.5 tabular-nums">
-                                  {cashVal.toLocaleString()} {t.currencyIqd}
+                                  {cashVal.toLocaleString()} {docI18n.t.currencyIqd}
                                 </td>
                                 <td className="py-2.5 px-2.5 tabular-nums">
-                                  {otherVal.toLocaleString()} {t.currencyIqd}
+                                  {otherVal.toLocaleString()} {docI18n.t.currencyIqd}
                                 </td>
                                 <td className="py-2.5 px-2.5 tabular-nums">
-                                  {Number(emp.salary || 0).toLocaleString()} {t.currencyIqd}
+                                  {Number(emp.salary || 0).toLocaleString()} {docI18n.t.currencyIqd}
                                 </td>
                                 <td className="py-2.5 px-2.5 tabular-nums text-amber-600 dark:text-amber-400">
-                                  {Number(emp.advancesTotal || 0).toLocaleString()} {t.currencyIqd}
+                                  {Number(emp.advancesTotal || 0).toLocaleString()} {docI18n.t.currencyIqd}
                                 </td>
                                 <td className="py-2.5 px-2.5 tabular-nums text-sky-600 dark:text-sky-400">
                                   {Number(emp.leaveDaysTotal || 0)}
                                 </td>
                                 <td className="py-2.5 px-2.5 tabular-nums font-extrabold text-emerald-600 dark:text-emerald-400">
-                                  {emp.totalAmount.toLocaleString()} {t.currencyIqd}
+                                  {emp.totalAmount.toLocaleString()} {docI18n.t.currencyIqd}
                                 </td>
                               </tr>
                             );
@@ -3794,7 +3792,7 @@ export const AdminConsole: React.FC<Props> = ({
                         )}
                       </tbody>
                       {reportData.employees && reportData.employees.length > 0 && (
-                        <tfoot className="bg-slate-100 dark:bg-[#2b2f36] border-t-2 border-[#0f172a] font-extrabold">
+                        <tfoot className="bg-[var(--theme-surface-light)] border-t-2 border-[var(--theme-border-accent)] font-extrabold">
                           {(() => {
                             const totalCash = reportData.employees.reduce(
                               (sum, emp) => sum + Number(emp.byPayment?.['نقدي'] || 0),
@@ -3816,26 +3814,26 @@ export const AdminConsole: React.FC<Props> = ({
                             return (
                               <tr>
                                 <td colSpan={2} className="py-2.5 px-2.5">
-                                  {t.printGrandTotalLabel}
+                                  {docI18n.t.printGrandTotalLabel}
                                 </td>
                                 <td className="py-2.5 px-2.5 text-[var(--theme-accent-primary)] tabular-nums">
                                   {reportData.grandTotalCount}
                                 </td>
                                 <td className="py-2.5 px-2.5 tabular-nums">
-                                  {totalCash.toLocaleString()} {t.currencyIqd}
+                                  {totalCash.toLocaleString()} {docI18n.t.currencyIqd}
                                 </td>
                                 <td className="py-2.5 px-2.5 tabular-nums">
-                                  {totalOther.toLocaleString()} {t.currencyIqd}
+                                  {totalOther.toLocaleString()} {docI18n.t.currencyIqd}
                                 </td>
                                 <td className="py-2.5 px-2.5 tabular-nums">
-                                  {totalSal.toLocaleString()} {t.currencyIqd}
+                                  {totalSal.toLocaleString()} {docI18n.t.currencyIqd}
                                 </td>
                                 <td className="py-2.5 px-2.5 tabular-nums">
-                                  {totalAdv.toLocaleString()} {t.currencyIqd}
+                                  {totalAdv.toLocaleString()} {docI18n.t.currencyIqd}
                                 </td>
                                 <td className="py-2.5 px-2.5 tabular-nums">{totalLeaves}</td>
                                 <td className="py-2.5 px-2.5 text-emerald-600 dark:text-emerald-400 tabular-nums">
-                                  {reportData.grandTotalAmount.toLocaleString()} {t.currencyIqd}
+                                  {reportData.grandTotalAmount.toLocaleString()} {docI18n.t.currencyIqd}
                                 </td>
                               </tr>
                             );
@@ -3860,10 +3858,10 @@ export const AdminConsole: React.FC<Props> = ({
                     netP > 0 ? 'bg-emerald-500' : netP === 0 ? 'bg-amber-500' : 'bg-rose-500';
                   const statusText =
                     netP > 0
-                      ? t.acctStatusProfitable
+                      ? docI18n.t.acctStatusProfitable
                       : netP === 0
-                        ? t.acctStatusBreakeven
-                        : t.acctStatusDeficit;
+                        ? docI18n.t.acctStatusBreakeven
+                        : docI18n.t.acctStatusDeficit;
                   const statusColor =
                     netP > 0
                       ? 'text-emerald-600 dark:text-emerald-400'
@@ -3911,73 +3909,73 @@ export const AdminConsole: React.FC<Props> = ({
 
                       {/* Profit & Deductions Comparison Vertical Chart */}
                       <ProfitBridgeChart
-                        title={t.chartNetProfitBridgeTitle}
-                        currencySuffix={t.currencyIqd}
+                        title={docI18n.t.chartNetProfitBridgeTitle}
+                        currencySuffix={docI18n.t.currencyIqd}
                         bars={[
-                          { label: t.acctGrossRevenue, value: grossRev, color: '#2563eb' },
-                          { label: t.acctTotalExpenses, value: totExp, color: '#e11d48' },
-                          { label: t.acctTotalSalaries, value: totSal, color: '#f97316' },
-                          { label: t.acctTotalAdvances, value: totAdv, color: '#f59e0b' },
-                          { label: tf('acctTaxDeducted', { rate: tPct }), value: tAmt, color: '#64748b' },
-                          { label: t.acctFinalNetProfit, value: netP, color: netP >= 0 ? '#10b981' : '#e11d48' },
+                          { label: docI18n.t.acctGrossRevenue, value: grossRev, color: '#2563eb' },
+                          { label: docI18n.t.acctTotalExpenses, value: totExp, color: '#e11d48' },
+                          { label: docI18n.t.acctTotalSalaries, value: totSal, color: '#f97316' },
+                          { label: docI18n.t.acctTotalAdvances, value: totAdv, color: '#f59e0b' },
+                          { label: docI18n.tf('acctTaxDeducted', { rate: tPct }), value: tAmt, color: '#64748b' },
+                          { label: docI18n.t.acctFinalNetProfit, value: netP, color: netP >= 0 ? '#10b981' : '#e11d48' },
                         ]}
                       />
 
                       {/* Income Statement Table */}
-                      <div className="overflow-x-auto rounded-xl border border-slate-200 dark:border-slate-700 bg-[var(--app-surface)]">
-                        <div className="px-4 py-2.5 bg-[#0f172a] text-white text-xs font-extrabold">
-                          {t.acctIncomeStatementTitle}
+                      <div className="overflow-x-auto rounded-xl border border-[var(--theme-border-soft)] bg-[var(--app-surface)]">
+                        <div className="px-4 py-2.5 [background:var(--theme-banner-grad)] text-white text-xs font-extrabold">
+                          {docI18n.t.acctIncomeStatementTitle}
                         </div>
                         <table className="w-full text-xs sm:text-sm">
                           <tbody className="divide-y divide-[var(--theme-border-soft)]">
                             <tr>
-                              <td className="py-2.5 px-4 font-bold">{t.acctGrossRevenue}</td>
+                              <td className="py-2.5 px-4 font-bold">{docI18n.t.acctGrossRevenue}</td>
                               <td className="py-2.5 px-4 text-end font-extrabold text-emerald-600 dark:text-emerald-400 tabular-nums">
-                                + {grossRev.toLocaleString()} {t.currencyIqd}
+                                + {grossRev.toLocaleString()} {docI18n.t.currencyIqd}
                               </td>
                             </tr>
                             <tr>
                               <td className="py-2.5 px-4 text-[var(--theme-text-muted)] font-semibold">
-                                {t.acctTotalExpenses}
+                                {docI18n.t.acctTotalExpenses}
                               </td>
                               <td className="py-2.5 px-4 text-end font-bold text-rose-600 dark:text-rose-400 tabular-nums">
-                                - {totExp.toLocaleString()} {t.currencyIqd}
+                                - {totExp.toLocaleString()} {docI18n.t.currencyIqd}
                               </td>
                             </tr>
                             <tr>
                               <td className="py-2.5 px-4 text-[var(--theme-text-muted)] font-semibold">
-                                {t.acctTotalSalaries} ({(appState.employees || []).length})
+                                {docI18n.t.acctTotalSalaries} ({(appState.employees || []).length})
                               </td>
                               <td className="py-2.5 px-4 text-end font-bold text-orange-600 dark:text-orange-400 tabular-nums">
-                                - {totSal.toLocaleString()} {t.currencyIqd}
+                                - {totSal.toLocaleString()} {docI18n.t.currencyIqd}
                               </td>
                             </tr>
                             <tr>
                               <td className="py-2.5 px-4 text-[var(--theme-text-muted)] font-semibold">
-                                {t.acctTotalAdvances}
+                                {docI18n.t.acctTotalAdvances}
                               </td>
                               <td className="py-2.5 px-4 text-end font-bold text-amber-600 dark:text-amber-400 tabular-nums">
-                                - {totAdv.toLocaleString()} {t.currencyIqd}
+                                - {totAdv.toLocaleString()} {docI18n.t.currencyIqd}
                               </td>
                             </tr>
                             <tr className="bg-[var(--theme-surface-light)] font-extrabold">
-                              <td className="py-2.5 px-4">{t.acctProfitBeforeTax}</td>
+                              <td className="py-2.5 px-4">{docI18n.t.acctProfitBeforeTax}</td>
                               <td className="py-2.5 px-4 text-end tabular-nums">
-                                {pbt.toLocaleString()} {t.currencyIqd}
+                                {pbt.toLocaleString()} {docI18n.t.currencyIqd}
                               </td>
                             </tr>
                             <tr>
                               <td className="py-2.5 px-4 font-semibold text-amber-700 dark:text-amber-300">
-                                {tf('acctTaxDeducted', { rate: tPct })}
+                                {docI18n.tf('acctTaxDeducted', { rate: tPct })}
                               </td>
                               <td className="py-2.5 px-4 text-end font-bold text-amber-700 dark:text-amber-300 tabular-nums">
-                                - {tAmt.toLocaleString()} {t.currencyIqd}
+                                - {tAmt.toLocaleString()} {docI18n.t.currencyIqd}
                               </td>
                             </tr>
-                            <tr className="bg-[#0f172a] text-white font-extrabold text-sm">
-                              <td className="py-3 px-4">{t.acctFinalNetProfit}</td>
+                            <tr className="[background:var(--theme-banner-grad)] text-white font-extrabold text-sm">
+                              <td className="py-3 px-4">{docI18n.t.acctFinalNetProfit}</td>
                               <td className="py-3 px-4 text-end tabular-nums">
-                                {netP.toLocaleString()} {t.currencyIqd}
+                                {netP.toLocaleString()} {docI18n.t.currencyIqd}
                               </td>
                             </tr>
                           </tbody>
@@ -3995,7 +3993,7 @@ export const AdminConsole: React.FC<Props> = ({
       {/* Off-screen PNG capture templates for Revenue, Employee Profits & Net Profit Reports (with Vector Charts) */}
       {reportData && (
         <div className="fixed -left-[9999px] top-0 pointer-events-none" aria-hidden="true">
-          <div ref={reportCaptureRef} dir={docI18n.dir} className="report-capture-card space-y-3">
+          <div ref={reportCaptureRef} dir={docI18n.dir} lang={docLang} className="report-capture-card space-y-3">
             <UnifiedPrintHeader
               lang={docLang}
               brand={brand}
@@ -4073,7 +4071,7 @@ export const AdminConsole: React.FC<Props> = ({
             </table>
           </div>
 
-          <div ref={employeeReportCaptureRef} dir={docI18n.dir} className="report-capture-card space-y-3">
+          <div ref={employeeReportCaptureRef} dir={docI18n.dir} lang={docLang} className="report-capture-card space-y-3">
             <UnifiedPrintHeader
               lang={docLang}
               brand={brand}
@@ -4212,7 +4210,7 @@ export const AdminConsole: React.FC<Props> = ({
             </table>
           </div>
 
-          <div ref={netProfitCaptureRef} dir={docI18n.dir} className="report-capture-card space-y-3">
+          <div ref={netProfitCaptureRef} dir={docI18n.dir} lang={docLang} className="report-capture-card space-y-3">
             <UnifiedPrintHeader
               lang={docLang}
               brand={brand}

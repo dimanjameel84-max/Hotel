@@ -124,7 +124,7 @@ export const DeveloperModal: React.FC<Props> = ({
         className="w-full max-w-md max-h-[90vh] flex flex-col rounded-[18px] bg-[var(--app-surface)] text-[var(--theme-text-main)] border border-[var(--theme-border-soft)] shadow-2xl overflow-hidden transition-all"
         onClick={(e) => e.stopPropagation()}
       >
-        <div className="flex items-center justify-between px-5 py-4 bg-[#0f172a] text-white shrink-0">
+        <div className="flex items-center justify-between px-5 py-4 [background:var(--theme-banner-grad)] text-white shrink-0">
           <div className="flex items-center gap-2 font-bold text-sm">
             <KeyRound className="w-4 h-4 text-amber-400" />
             <span>{t.devModalTitle}</span>

@@ -21,7 +21,6 @@ import type {
   ArchivedGroupDetails,
   ArchivedGroupRoomDetail,
   ArchivedGroupSummary,
-  ArchiveRecord,
   AuditLogCategory,
   AuditLogRecord,
   CheckoutReportResponse,

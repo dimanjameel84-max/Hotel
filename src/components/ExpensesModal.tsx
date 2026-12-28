@@ -57,8 +57,8 @@ export const ExpensesModal: React.FC<ExpensesModalProps> = ({
   onPrint,
   showAlert,
 }) => {
-  const { t, tf, lang } = useI18n();
-  const [docLang, setDocLang] = useState<AppLanguage>(lang === 'en' ? 'en' : 'ar');
+  const { t, lang } = useI18n();
+  const [docLang, setDocLang] = useState<AppLanguage>(lang);
   const [catChoice, setCatChoice] = useState<string>('__NEW__');
   const [newCatName, setNewCatName] = useState('');
   const [amountInput, setAmountInput] = useState('');
@@ -86,7 +86,7 @@ export const ExpensesModal: React.FC<ExpensesModalProps> = ({
   const [pinError, setPinError] = useState('');
 
   useEffect(() => {
-    setDocLang(lang === 'en' ? 'en' : 'ar');
+    setDocLang(lang);
   }, [lang]);
 
   const docI18n = getI18nForLang(docLang);
@@ -154,10 +154,6 @@ export const ExpensesModal: React.FC<ExpensesModalProps> = ({
 
   if (!open) return null;
 
-  const periodLabel = tf('printPeriodLine', {
-    from: fromDate || '—',
-    to: toDate || '—',
-  });
   const docPeriodLabel = docI18n.tf('printPeriodLine', {
     from: fromDate || '—',
     to: toDate || '—',
@@ -296,7 +292,7 @@ export const ExpensesModal: React.FC<ExpensesModalProps> = ({
           </div>
 
           <div className="flex flex-wrap items-center gap-2">
-            <DocumentLangSelector value={docLang} onChange={setDocLang} compact bilingualOnly />
+            <DocumentLangSelector value={docLang} onChange={setDocLang} compact />
             <button
               type="button"
               onClick={() =>
@@ -462,72 +458,73 @@ export const ExpensesModal: React.FC<ExpensesModalProps> = ({
             </div>
           </form>
 
-          {/* KPI Strip */}
-          <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 text-center">
-            <div className="p-3 rounded-xl border border-[var(--theme-border-soft)] bg-[var(--theme-surface-light)]">
-              <div className="text-xs font-bold text-[var(--theme-text-muted)]">
-                {t.acctTotalExpenses} ({periodLabel})
+          <div dir={docI18n.dir} lang={docLang} className="space-y-5">
+            {/* KPI Strip */}
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 text-center">
+              <div className="p-3 rounded-xl border border-[var(--theme-border-soft)] bg-[var(--theme-surface-light)]">
+                <div className="text-xs font-bold text-[var(--theme-text-muted)]">
+                  {docI18n.t.acctTotalExpenses} ({docPeriodLabel})
+                </div>
+                <div className="text-lg font-extrabold text-rose-600 dark:text-rose-400 tabular-nums mt-0.5">
+                  {totalExpenses.toLocaleString()} {docI18n.t.currencyIqd}
+                </div>
               </div>
-              <div className="text-lg font-extrabold text-rose-600 dark:text-rose-400 tabular-nums mt-0.5">
-                {totalExpenses.toLocaleString()} {t.currencyIqd}
+              <div className="p-3 rounded-xl border border-[var(--theme-border-soft)] bg-[var(--theme-surface-light)]">
+                <div className="text-xs font-bold text-[var(--theme-text-muted)]">
+                  {docI18n.tf('expListTitle', { count: filteredExpenses.length })}
+                </div>
+                <div className="text-lg font-extrabold tabular-nums mt-0.5">
+                  {filteredExpenses.length}
+                </div>
+              </div>
+              <div className="p-3 rounded-xl border border-[var(--theme-border-soft)] bg-[var(--theme-surface-light)]">
+                <div className="text-xs font-bold text-[var(--theme-text-muted)]">
+                  {docI18n.t.expSelectCategoryLabel}
+                </div>
+                <div className="text-lg font-extrabold text-[var(--theme-accent-primary)] tabular-nums mt-0.5">
+                  {categorySummaries.length}
+                </div>
               </div>
             </div>
-            <div className="p-3 rounded-xl border border-[var(--theme-border-soft)] bg-[var(--theme-surface-light)]">
-              <div className="text-xs font-bold text-[var(--theme-text-muted)]">
-                {tf('expListTitle', { count: filteredExpenses.length })}
-              </div>
-              <div className="text-lg font-extrabold tabular-nums mt-0.5">
-                {filteredExpenses.length}
-              </div>
-            </div>
-            <div className="p-3 rounded-xl border border-[var(--theme-border-soft)] bg-[var(--theme-surface-light)]">
-              <div className="text-xs font-bold text-[var(--theme-text-muted)]">
-                {t.expSelectCategoryLabel}
-              </div>
-              <div className="text-lg font-extrabold text-[var(--theme-accent-primary)] tabular-nums mt-0.5">
-                {categorySummaries.length}
-              </div>
-            </div>
-          </div>
 
-          {/* Visual Donut Chart ONLY (Expense Categories Breakdown) */}
-          <DonutBreakdownChart
-            title={t.chartExpensesCatTitle}
-            slices={categorySummaries.map((cat, idx) => ({
-              label: cat.category,
-              value: cat.totalAmount,
-              color: CHART_PALETTE[idx % CHART_PALETTE.length],
-            }))}
-            centerLabel={t.acctTotalExpenses}
-            centerValue={totalExpenses.toLocaleString()}
-            currencySuffix={t.currencyIqd}
-            emptyLabel={t.expNoExpenses}
-          />
+            {/* Visual Donut Chart ONLY (Expense Categories Breakdown) */}
+            <DonutBreakdownChart
+              title={docI18n.t.chartExpensesCatTitle}
+              slices={categorySummaries.map((cat, idx) => ({
+                label: cat.category,
+                value: cat.totalAmount,
+                color: CHART_PALETTE[idx % CHART_PALETTE.length],
+              }))}
+              centerLabel={docI18n.t.acctTotalExpenses}
+              centerValue={totalExpenses.toLocaleString()}
+              currencySuffix={docI18n.t.currencyIqd}
+              emptyLabel={docI18n.t.expNoExpenses}
+            />
 
-          {/* Expenses Log Table */}
-          <div className="space-y-2">
-            <h6 className="font-extrabold text-xs text-[var(--theme-text-main)] mb-0">
-              {tf('expListTitle', { count: filteredExpenses.length })}
-            </h6>
-            <div className="overflow-x-auto max-h-[260px] overflow-y-auto rounded-xl border border-[var(--theme-border-soft)] bg-[var(--app-surface)]">
-              <table className="w-full text-center text-xs">
-                <thead className="bg-[#0f172a] text-white sticky top-0">
-                  <tr>
-                    <th className="py-2.5 px-3 text-start">{t.expSelectCategoryLabel}</th>
-                    <th className="py-2.5 px-3">{t.printColAmount}</th>
-                    <th className="py-2.5 px-3">{t.expDateLabel}</th>
-                    <th className="py-2.5 px-3 text-start">{t.expNoteLabel}</th>
-                    <th className="py-2.5 px-3">{t.adminColAction}</th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-[var(--theme-border-soft)]">
-                  {filteredExpenses.length === 0 ? (
+            {/* Expenses Log Table */}
+            <div className="space-y-2">
+              <h6 className="font-extrabold text-xs text-[var(--theme-text-main)] mb-0">
+                {docI18n.tf('expListTitle', { count: filteredExpenses.length })}
+              </h6>
+              <div className="overflow-x-auto max-h-[260px] overflow-y-auto rounded-xl border border-[var(--theme-border-soft)] bg-[var(--app-surface)]">
+                <table className="w-full text-center text-xs">
+                  <thead className="[background:var(--theme-banner-grad)] text-white sticky top-0">
                     <tr>
-                      <td colSpan={5} className="py-8 text-[var(--theme-text-muted)]">
-                        {t.expNoExpenses}
-                      </td>
+                      <th className="py-2.5 px-3 text-start">{docI18n.t.expSelectCategoryLabel}</th>
+                      <th className="py-2.5 px-3">{docI18n.t.printColAmount}</th>
+                      <th className="py-2.5 px-3">{docI18n.t.expDateLabel}</th>
+                      <th className="py-2.5 px-3 text-start">{docI18n.t.expNoteLabel}</th>
+                      <th className="py-2.5 px-3">{docI18n.t.adminColAction}</th>
                     </tr>
-                  ) : (
+                  </thead>
+                  <tbody className="divide-y divide-[var(--theme-border-soft)]">
+                    {filteredExpenses.length === 0 ? (
+                      <tr>
+                        <td colSpan={5} className="py-8 text-[var(--theme-text-muted)]">
+                          {docI18n.t.expNoExpenses}
+                        </td>
+                      </tr>
+                    ) : (
                     filteredExpenses.map((ex) => (
                       <tr
                         key={ex.id}
@@ -543,7 +540,7 @@ export const ExpensesModal: React.FC<ExpensesModalProps> = ({
                           </button>
                         </td>
                         <td className="py-2 px-3 tabular-nums font-extrabold text-rose-600 dark:text-rose-400">
-                          {Math.round(Number(ex.amount || 0)).toLocaleString()} {t.currencyIqd}
+                          {Math.round(Number(ex.amount || 0)).toLocaleString()} {docI18n.t.currencyIqd}
                         </td>
                         <td className="py-2 px-3 tabular-nums text-[var(--theme-text-muted)]">
                           {ex.expenseDate}
@@ -596,6 +593,7 @@ export const ExpensesModal: React.FC<ExpensesModalProps> = ({
                 </tbody>
               </table>
             </div>
+          </div>
           </div>
         </div>
       </div>
@@ -783,7 +781,7 @@ export const ExpensesModal: React.FC<ExpensesModalProps> = ({
 
       {/* Off-screen PNG Capture Card */}
       <div className="fixed -left-[9999px] top-0 pointer-events-none" aria-hidden="true">
-        <div ref={captureRef} dir={docI18n.dir} className="report-capture-card space-y-3">
+        <div ref={captureRef} dir={docI18n.dir} lang={docLang} className="report-capture-card space-y-3">
           <UnifiedPrintHeader
             lang={docLang}
             brand={brand}
