@@ -648,37 +648,14 @@ export const AlertModal: React.FC<{
 
 export const SystemFooter: React.FC<{
   brand?: Partial<HotelBrandInfo> | null;
-  onOpenGuide?: () => void;
-}> = ({ brand, onOpenGuide }) => {
-  const { lang } = useI18n();
-  const guideAria =
-    lang === 'en'
-      ? 'Open RTM interactive guide'
-      : lang === 'ckb' || lang === 'kmr'
-        ? 'کردنەوەی ڕێبەری سیستەمی RTM'
-        : 'فتح الدليل التعريفي لنظام RTM';
+}> = ({ brand }) => {
   return (
     <footer className="text-center py-4 mt-4 border-t border-[var(--theme-border-soft)] text-[var(--theme-text-muted)] text-xs">
       <div className="mb-1 flex items-center justify-center gap-2">
-        {onOpenGuide ? (
-          <button
-            type="button"
-            onClick={onOpenGuide}
-            aria-label={guideAria}
-            title={guideAria}
-            className="inline-flex items-center justify-center rounded-xl p-1 transition hover:scale-105 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--theme-accent-primary)] cursor-pointer"
-          >
-            <ProgramIconImg
-              brand={brand}
-              className="program-footer-icon w-[30px] h-[30px]"
-            />
-          </button>
-        ) : (
-          <ProgramIconImg
-            brand={brand}
-            className="program-footer-icon w-[30px] h-[30px]"
-          />
-        )}
+        <ProgramIconImg
+          brand={brand}
+          className="program-footer-icon w-[30px] h-[30px]"
+        />
       </div>
       <span className="text-[var(--theme-text-muted)] font-mono-nums font-bold">
         {PROGRAM_SUPPORT_PHONE_DISPLAY}

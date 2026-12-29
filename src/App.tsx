@@ -21,6 +21,7 @@ import {
   Bell,
   BellRing,
   Bookmark,
+  BookOpen,
   Briefcase,
   ChevronDown,
   ChevronUp,
@@ -1800,6 +1801,15 @@ export default function App() {
                       iconColor: 'text-white',
                       onClick: () => setView('admin'),
                     })}
+
+                  {/* التعليمات والإرشادات (Independent button directly below Admin — Staff & Admin only) */}
+                  {renderActionItem({
+                    key: 'guide-booklet',
+                    label: t.sidebarGuideBtn,
+                    icon: <BookOpen className="w-4 h-4" />,
+                    iconColor: 'text-sky-100',
+                    onClick: () => setShowGuideOverlay(true),
+                  })}
                 </nav>
               );
             };
@@ -1871,30 +1881,10 @@ export default function App() {
                           sidebarCollapsed ? 'py-2.5 px-1' : 'py-2.5 px-3 gap-2'
                         }`}
                       >
-                        <button
-                          type="button"
-                          onClick={() => setShowGuideOverlay(true)}
-                          aria-label={
-                            lang === 'en'
-                              ? 'Open RTM interactive guide'
-                              : lang === 'ckb' || lang === 'kmr'
-                                ? 'کردنەوەی ڕێبەری سیستەمی RTM'
-                                : 'فتح الدليل التعريفي لنظام RTM'
-                          }
-                          title={
-                            lang === 'en'
-                              ? 'Open RTM interactive guide'
-                              : lang === 'ckb' || lang === 'kmr'
-                                ? 'کردنەوەی ڕێبەری سیستەمی RTM'
-                                : 'فتح الدليل التعريفي لنظام RTM'
-                          }
-                          className="inline-flex items-center justify-center rounded-xl p-0.5 transition hover:scale-105 cursor-pointer shrink-0"
-                        >
-                          <ProgramIconImg
-                            brand={brand}
-                            className="program-footer-icon w-[30px] h-[30px] shrink-0"
-                          />
-                        </button>
+                        <ProgramIconImg
+                          brand={brand}
+                          className="program-footer-icon w-[30px] h-[30px] shrink-0"
+                        />
                         {!sidebarCollapsed && (
                           <span
                             className="text-[11px] font-mono-nums font-bold text-white/90 truncate"
@@ -2319,7 +2309,7 @@ export default function App() {
 
         {/* System Footer (C2 Icon 30px + 009647701608277) — rendered inside sidebar on dashboard */}
         {!(view === 'dashboard' && appState && currentUser) && (
-          <SystemFooter brand={brand} onOpenGuide={() => setShowGuideOverlay(true)} />
+          <SystemFooter brand={brand} />
         )}
 
       {/* Room Detail Modal */}
