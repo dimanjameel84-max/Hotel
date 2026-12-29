@@ -2,6 +2,7 @@ import React, { useMemo } from 'react';
 import { type AppLanguage, getI18nForLang, useI18n } from '../lib/i18n';
 import {
   collectHotelUniquePhones,
+  formatDateWithWeekday,
   generateQrPngDataUrl,
   getEffectiveLogoSrc,
   isSafeHttpUrl,
@@ -463,6 +464,12 @@ export const PrintSheet: React.FC<{ payload: PrintPayload | null }> = ({ payload
                 <div className="tabular-nums">
                   <strong>{t.printGuestsCol}</strong> {rm.guestsCount}
                 </div>
+                {(rm.fromDate || rm.toDate) && (
+                  <div className="tabular-nums text-[10px] text-slate-700">
+                    {formatDateWithWeekday(rm.fromDate, activeLang) || '-'} {t.printToWord}{' '}
+                    {formatDateWithWeekday(rm.toDate, activeLang) || '-'}
+                  </div>
+                )}
                 <div className="font-extrabold text-emerald-800 border-t border-slate-300 pt-1 tabular-nums">
                   {t.archRoomTotalShort} {rm.roomTotal.toLocaleString()} {t.currencyIqd}
                 </div>
@@ -495,7 +502,10 @@ export const PrintSheet: React.FC<{ payload: PrintPayload | null }> = ({ payload
             brand={payload.brand}
             lang={activeLang}
             title={t.printCheckoutHeader}
-            subtitle={tf('printPeriodLine', { from: payload.fromDate, to: payload.toDate })}
+            subtitle={tf('printPeriodLine', {
+              from: formatDateWithWeekday(payload.fromDate, activeLang),
+              to: formatDateWithWeekday(payload.toDate, activeLang),
+            })}
             compact
             logoOnly
           />
@@ -592,7 +602,10 @@ export const PrintSheet: React.FC<{ payload: PrintPayload | null }> = ({ payload
             brand={payload.brand}
             lang={activeLang}
             title={t.printEmpProfitsHeader}
-            subtitle={tf('printPeriodLine', { from: payload.fromDate, to: payload.toDate })}
+            subtitle={tf('printPeriodLine', {
+              from: formatDateWithWeekday(payload.fromDate, activeLang),
+              to: formatDateWithWeekday(payload.toDate, activeLang),
+            })}
             compact
             logoOnly
           />
@@ -742,7 +755,10 @@ export const PrintSheet: React.FC<{ payload: PrintPayload | null }> = ({ payload
             brand={payload.brand}
             lang={activeLang}
             title={t.printNetProfitHeader}
-            subtitle={tf('printPeriodLine', { from: payload.fromDate, to: payload.toDate })}
+            subtitle={tf('printPeriodLine', {
+              from: formatDateWithWeekday(payload.fromDate, activeLang),
+              to: formatDateWithWeekday(payload.toDate, activeLang),
+            })}
             compact
             logoOnly
           />
@@ -900,7 +916,9 @@ export const PrintSheet: React.FC<{ payload: PrintPayload | null }> = ({ payload
                   <td className="p-2 border border-slate-300 tabular-nums font-extrabold text-rose-800">
                     {Number(ex.amount || 0).toLocaleString()} {t.currencyDinar}
                   </td>
-                  <td className="p-2 border border-slate-300 tabular-nums">{ex.expenseDate}</td>
+                  <td className="p-2 border border-slate-300 tabular-nums">
+                    {formatDateWithWeekday(ex.expenseDate, activeLang)}
+                  </td>
                   <td className="p-2 border border-slate-300 text-start">{ex.note || '—'}</td>
                 </tr>
               ))}
@@ -1025,8 +1043,11 @@ export const PrintSheet: React.FC<{ payload: PrintPayload | null }> = ({ payload
                     </td>
                     <td className="p-2 border border-slate-300 tabular-nums">
                       {entry.kind === 'leave' && entry.fromDate
-                        ? `${entry.fromDate} → ${entry.toDate || entry.fromDate}`
-                        : entry.entryDate}
+                        ? `${formatDateWithWeekday(entry.fromDate, activeLang)} → ${formatDateWithWeekday(
+                            entry.toDate || entry.fromDate,
+                            activeLang
+                          )}`
+                        : formatDateWithWeekday(entry.entryDate, activeLang)}
                     </td>
                     <td className="p-2 border border-slate-300 text-start">{entry.note || '—'}</td>
                   </tr>
@@ -1057,7 +1078,7 @@ export const PrintSheet: React.FC<{ payload: PrintPayload | null }> = ({ payload
               {t.printDocNumberLabel} {payload.voucher.voucherNumber}
             </div>
             <div className="text-xs font-bold tabular-nums text-slate-600">
-              {payload.voucher.voucherDate}
+              {formatDateWithWeekday(payload.voucher.voucherDate, activeLang)}
             </div>
           </div>
 
@@ -1182,7 +1203,9 @@ export const PrintSheet: React.FC<{ payload: PrintPayload | null }> = ({ payload
                   <td className="p-2 border border-slate-300 tabular-nums font-extrabold text-indigo-900">
                     {Math.round(Number(v.amount || 0)).toLocaleString()} {t.currencyDinar}
                   </td>
-                  <td className="p-2 border border-slate-300 tabular-nums">{v.voucherDate}</td>
+                  <td className="p-2 border border-slate-300 tabular-nums">
+                    {formatDateWithWeekday(v.voucherDate, activeLang)}
+                  </td>
                   <td className="p-2 border border-slate-300">{v.recordedBy}</td>
                   <td className="p-2 border border-slate-300 text-start">{v.note || '—'}</td>
                 </tr>

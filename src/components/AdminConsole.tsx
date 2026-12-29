@@ -10,7 +10,6 @@ import {
   Eye,
   EyeOff,
   FileSpreadsheet,
-  Layers,
   LayoutGrid,
   Link2,
   MapPin,
@@ -171,17 +170,14 @@ export const AdminConsole: React.FC<Props> = ({
   const [roomNumber, setRoomNumber] = useState('');
   const [roomFloor, setRoomFloor] = useState('');
   const [roomType, setRoomType] = useState<RoomType>('مفردة');
-  const [roomBeds, setRoomBeds] = useState('1');
+  const [roomBeds, setRoomBeds] = useState('');
+  const [lastCreatedRoom, setLastCreatedRoom] = useState<{
+    rowIndex: number;
+    number: string;
+  } | null>(null);
   const [roomStatusFilter, setRoomStatusFilter] = useState<
     'ALL' | 'AVAILABLE' | 'OCCUPIED' | 'CLEANING' | 'MAINTENANCE' | 'DUE_CHECKOUT'
   >('ALL');
-  const [showBulkFloorModal, setShowBulkFloorModal] = useState(false);
-  const [bulkFloor, setBulkFloor] = useState('1');
-  const [bulkPrefix, setBulkPrefix] = useState('');
-  const [bulkStart, setBulkStart] = useState('101');
-  const [bulkEnd, setBulkEnd] = useState('110');
-  const [bulkType, setBulkType] = useState<RoomType>('مفردة');
-  const [bulkBeds, setBulkBeds] = useState('1');
   const [editRoom, setEditRoom] = useState<{
     rowIndex: number;
     number: string;
@@ -676,20 +672,27 @@ export const AdminConsole: React.FC<Props> = ({
   const handleAddRoom = async () => {
     const cleanFloor = normalizeFloorValue(roomFloor);
     if (!cleanFloor) return showAlert(t.notice, t.adminWarnFloorRequired, 'warn');
-    if (!roomNumber.trim()) return showAlert(t.notice, t.adminWarnRoomNum, 'warn');
+    const cleanNumber = roomNumber.trim().toUpperCase();
+    if (!cleanNumber) return showAlert(t.notice, t.adminWarnRoomNum, 'warn');
     setBusy(true);
     try {
       const next = await api.addRoom(
-        roomNumber.trim().toUpperCase(),
+        cleanNumber,
         roomType,
         normalizeBedsFormula(roomBeds, '1'),
         [],
         cleanFloor
       );
+      const created = next.rooms.find(
+        (r) => r.number.trim().toUpperCase() === cleanNumber
+      );
+      setLastCreatedRoom(
+        created ? { rowIndex: created.rowIndex, number: created.number } : null
+      );
       SoundFX.playOperation();
       setRoomNumber('');
       setRoomFloor('');
-      setRoomBeds('1');
+      setRoomBeds('');
       onStateUpdated(next);
       showAlert(t.added, t.adminRoomAddedMsg, 'success');
     } catch (err) {
@@ -699,39 +702,24 @@ export const AdminConsole: React.FC<Props> = ({
     }
   };
 
-  const handleBulkAddFloorRooms = async (e: React.FormEvent) => {
-    e.preventDefault();
-    const startNum = parseInt(bulkStart, 10);
-    const endNum = parseInt(bulkEnd, 10);
-    if (!Number.isFinite(startNum) || !Number.isFinite(endNum) || startNum < 0 || endNum < startNum) {
-      return showAlert(t.notice, t.adminWarnRoomNum, 'warn');
+  const handleUndoLastCreatedRoom = async () => {
+    if (!lastCreatedRoom) return;
+    const current = appState.rooms.find((r) => r.rowIndex === lastCreatedRoom.rowIndex);
+    if (!current) {
+      setLastCreatedRoom(null);
+      return;
+    }
+    if (String(current.status || '').trim() === 'مشغولة' || current.hasBooking) {
+      setLastCreatedRoom(null);
+      return showAlert(t.notAllowed, t.adminWarnMaintOcc, 'warn');
     }
     setBusy(true);
     try {
-      const res = await api.bulkAddRoomsForFloor({
-        floor: normalizeFloorValue(bulkFloor),
-        prefix: bulkPrefix.trim().toUpperCase(),
-        startNum,
-        endNum,
-        type: bulkType,
-        beds: normalizeBedsFormula(bulkBeds, '1'),
-      });
+      const next = await api.deleteRoom(lastCreatedRoom.rowIndex);
+      setLastCreatedRoom(null);
       SoundFX.playOperation();
-      onStateUpdated(res.state);
-      setShowBulkFloorModal(false);
-      if (res.addedCount === 0) {
-        showAlert(t.notice, t.adminFloorBulkNoneMsg, 'info');
-      } else {
-        showAlert(
-          t.added,
-          tf('adminFloorBulkDoneMsg', {
-            added: res.addedCount,
-            floor: formatFloorLabel(bulkFloor, floorLabels),
-            skipped: res.skippedCount,
-          }),
-          'success'
-        );
-      }
+      onStateUpdated(next);
+      showAlert(t.deleted, t.adminRoomDeletedMsg, 'success');
     } catch (err) {
       showAlert(t.error, err instanceof Error ? trError(err.message) : t.errGenericOp, 'error');
     } finally {
@@ -815,6 +803,9 @@ export const AdminConsole: React.FC<Props> = ({
     setBusy(true);
     try {
       const next = await api.deleteRoom(deleteRoomTarget.rowIndex);
+      if (lastCreatedRoom?.rowIndex === deleteRoomTarget.rowIndex) {
+        setLastCreatedRoom(null);
+      }
       SoundFX.playOperation();
       setDeleteRoomTarget(null);
       onStateUpdated(next);
@@ -1612,8 +1603,8 @@ export const AdminConsole: React.FC<Props> = ({
                 ({appState.rooms.length})
               </span>
             </div>
-            <div className="flex items-center gap-1.5 flex-wrap">
-              {floorOccupancyStats.unassignedCount > 0 && (
+            {floorOccupancyStats.unassignedCount > 0 && (
+              <div className="flex items-center gap-1.5 flex-wrap">
                 <button
                   type="button"
                   disabled={busy}
@@ -1624,18 +1615,8 @@ export const AdminConsole: React.FC<Props> = ({
                   <Wand2 className="w-3.5 h-3.5 shrink-0" />
                   <span>{t.adminFloorAutoBtn}</span>
                 </button>
-              )}
-              <button
-                type="button"
-                disabled={busy}
-                onClick={() => setShowBulkFloorModal(true)}
-                className="btn-grad-info px-2.5 py-1.5 text-[11px] inline-flex items-center gap-1 disabled:opacity-50"
-                title={t.adminFloorBulkBtn}
-              >
-                <Layers className="w-3.5 h-3.5 shrink-0" />
-                <span>{t.adminFloorBulkBtn}</span>
-              </button>
-            </div>
+              </div>
+            )}
           </div>
           {/* Room Status Summary (2x3 Grid) directly above Add Room Form */}
           <div className="grid grid-cols-2 gap-2 mb-3">
@@ -1750,21 +1731,13 @@ export const AdminConsole: React.FC<Props> = ({
                 value={roomNumber}
                 onChange={(e) => setRoomNumber(e.target.value.toUpperCase())}
                 placeholder="R101"
-                className="hotel-input col-span-5 px-3 py-2 text-sm uppercase"
+                className="hotel-input col-span-3 px-2 py-2 text-sm uppercase"
               />
-              <input
-                type="text"
-                value={roomBeds}
-                onChange={(e) => setRoomBeds(e.target.value)}
-                placeholder={t.adminBedsPlaceholder}
-                className="hotel-input col-span-3 px-2 py-2 text-sm text-center tabular-nums"
-              />
-            </div>
-            <div className="grid grid-cols-12 gap-2">
               <select
                 value={roomType}
                 onChange={(e) => setRoomType(e.target.value as RoomType)}
-                className="hotel-select col-span-9 px-2.5 py-2 text-sm"
+                aria-label={t.adminRoomTypeLabel}
+                className="hotel-select col-span-5 px-2 py-2 text-sm"
               >
                 {ROOM_TYPES.map((rt) => (
                   <option key={rt} value={rt}>
@@ -1772,13 +1745,31 @@ export const AdminConsole: React.FC<Props> = ({
                   </option>
                 ))}
               </select>
+            </div>
+            <div className="grid grid-cols-12 gap-2">
+              <input
+                type="text"
+                value={roomBeds}
+                onChange={(e) => setRoomBeds(e.target.value)}
+                placeholder={t.adminBedsPlaceholder}
+                aria-label={t.adminBedsPlaceholder}
+                className="hotel-input col-span-4 px-2 py-2 text-sm text-center tabular-nums"
+              />
               <button
                 type="button"
                 disabled={busy}
                 onClick={handleAddRoom}
-                className="btn-grad-primary col-span-3 min-h-[40px] text-base font-extrabold"
+                className="btn-grad-primary col-span-5 min-h-[40px] px-2 text-xs sm:text-sm font-extrabold whitespace-nowrap"
               >
-                +
+                {t.adminAddRoomBtn}
+              </button>
+              <button
+                type="button"
+                disabled={busy || !lastCreatedRoom}
+                onClick={handleUndoLastCreatedRoom}
+                className="btn-grad-secondary col-span-3 min-h-[40px] px-2 text-xs sm:text-sm font-extrabold whitespace-nowrap disabled:opacity-50 disabled:cursor-not-allowed"
+              >
+                {t.cancel}
               </button>
             </div>
           </div>
@@ -2998,122 +2989,6 @@ export const AdminConsole: React.FC<Props> = ({
         </div>
       )}
 
-      {/* Bulk Add Rooms for a Floor Modal */}
-      {showBulkFloorModal && (
-        <div
-          className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4"
-          onClick={() => setShowBulkFloorModal(false)}
-        >
-          <form
-            onSubmit={handleBulkAddFloorRooms}
-            onClick={(e) => e.stopPropagation()}
-            className="w-full max-w-md rounded-[18px] bg-[var(--app-surface)] text-[var(--theme-text-main)] border border-[var(--theme-border-soft)] overflow-hidden shadow-2xl text-sm"
-          >
-            <div className="btn-grad-info rounded-none flex items-center justify-between px-5 py-3.5 text-white font-extrabold text-sm">
-              <div className="flex items-center gap-2">
-                <Layers className="w-4 h-4 shrink-0" />
-                <span>{t.adminFloorBulkTitle}</span>
-              </div>
-              <button
-                type="button"
-                onClick={() => setShowBulkFloorModal(false)}
-                className="cursor-pointer"
-                aria-label={t.close}
-              >
-                <X className="w-4 h-4" />
-              </button>
-            </div>
-            <div className="p-5 space-y-3.5">
-              <div>
-                <label className="block text-xs font-bold mb-1">{t.adminFloorLabel}</label>
-                <input
-                  type="text"
-                  list="admin-floor-presets"
-                  value={bulkFloor}
-                  onChange={(e) => setBulkFloor(e.target.value)}
-                  maxLength={20}
-                  placeholder={t.adminFloorCustomPh}
-                  className="hotel-input w-full px-3 py-2"
-                />
-              </div>
-              <div>
-                <label className="block text-xs font-bold mb-1">{t.adminFloorBulkPrefixPh}</label>
-                <input
-                  type="text"
-                  value={bulkPrefix}
-                  onChange={(e) => setBulkPrefix(e.target.value.toUpperCase())}
-                  maxLength={10}
-                  placeholder="R"
-                  className="hotel-input w-full px-3 py-2 uppercase"
-                />
-              </div>
-              <div className="grid grid-cols-2 gap-3">
-                <div>
-                  <label className="block text-xs font-bold mb-1">{t.adminFloorBulkStartLabel}</label>
-                  <input
-                    type="number"
-                    min={0}
-                    value={bulkStart}
-                    onChange={(e) => setBulkStart(e.target.value)}
-                    className="hotel-input w-full px-3 py-2 tabular-nums"
-                  />
-                </div>
-                <div>
-                  <label className="block text-xs font-bold mb-1">{t.adminFloorBulkEndLabel}</label>
-                  <input
-                    type="number"
-                    min={0}
-                    value={bulkEnd}
-                    onChange={(e) => setBulkEnd(e.target.value)}
-                    className="hotel-input w-full px-3 py-2 tabular-nums"
-                  />
-                </div>
-              </div>
-              <div className="grid grid-cols-3 gap-3">
-                <div className="col-span-2">
-                  <label className="block text-xs font-bold mb-1">{t.adminRoomTypeLabel}</label>
-                  <select
-                    value={bulkType}
-                    onChange={(e) => setBulkType(e.target.value as RoomType)}
-                    className="hotel-select w-full px-3 py-2"
-                  >
-                    {ROOM_TYPES.map((rt) => (
-                      <option key={rt} value={rt}>
-                        {trType(rt)}
-                      </option>
-                    ))}
-                  </select>
-                </div>
-                <div>
-                  <label className="block text-xs font-bold mb-1">{t.adminBedsLabel}</label>
-                  <input
-                    type="text"
-                    value={bulkBeds}
-                    onChange={(e) => setBulkBeds(e.target.value)}
-                    className="hotel-input w-full px-3 py-2 tabular-nums text-center"
-                  />
-                </div>
-              </div>
-              <div className="flex justify-between gap-2.5 pt-2">
-                <button
-                  type="button"
-                  onClick={() => setShowBulkFloorModal(false)}
-                  className="btn-grad-secondary px-4 min-h-[40px] text-xs"
-                >
-                  {t.cancel}
-                </button>
-                <button
-                  type="submit"
-                  disabled={busy}
-                  className="btn-grad-info px-5 min-h-[40px] text-xs disabled:opacity-50"
-                >
-                  {t.adminFloorBulkSubmitBtn}
-                </button>
-              </div>
-            </div>
-          </form>
-        </div>
-      )}
       <AdminFirebaseDataModal
         open={showFirebaseData}
         onClose={() => setShowFirebaseData(false)}

@@ -87,6 +87,30 @@ export function calcNightsBetweenDates(fromStr: string, toStr: string): number {
   return Math.round((ms2 - ms1) / 86400000);
 }
 
+const WEEKDAY_NAMES_BY_LANG: Record<string, string[]> = {
+  ar: ['الأحد', 'الإثنين', 'الثلاثاء', 'الأربعاء', 'الخميس', 'الجمعة', 'السبت'],
+  en: ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'],
+  ckb: ['یەکشەممە', 'دووشەممە', 'سێشەممە', 'چوارشەممە', 'پێنجشەممە', 'هەینی', 'شەممە'],
+  kmr: ['یەکشەمبی', 'دووشەمبی', 'سێشەمبی', 'چوارشەمبی', 'پێنجشەمبی', 'ئەینی', 'شەمبی'],
+};
+
+export function formatDateWithWeekday(isoDate: string | undefined | null, lang?: string): string {
+  const raw = String(isoDate || '').trim();
+  if (!raw) return '';
+  const match = raw.match(/^(\d{4})-(\d{2})-(\d{2})$/);
+  if (!match) return raw;
+  const y = parseInt(match[1], 10);
+  const m = parseInt(match[2], 10);
+  const d = parseInt(match[3], 10);
+  const dt = new Date(Date.UTC(y, m - 1, d));
+  if (Number.isNaN(dt.getTime())) return raw;
+  const activeLang = lang || getSavedLanguage();
+  const names = WEEKDAY_NAMES_BY_LANG[activeLang] || WEEKDAY_NAMES_BY_LANG.ar;
+  const weekday = names[dt.getUTCDay()] || '';
+  const formattedDate = `${match[3]}/${match[2]}/${match[1]}`;
+  return weekday ? `${weekday} ${formattedDate}` : formattedDate;
+}
+
 export function hasBookingOverlap(
   stayFromVal: string,
   stayToVal: string,

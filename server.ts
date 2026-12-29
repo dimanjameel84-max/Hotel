@@ -11,7 +11,11 @@ const DEFAULT_PACKAGE_NAME = 'com.rtm.hotel';
 const ZERO_FINGERPRINT =
   '00:00:00:00:00:00:00:00:00:00:00:00:00:00:00:00:00:00:00:00:00:00:00:00:00:00:00:00:00:00:00:00';
 
-function getAssetLinksConfig(): { packageName: string; fingerprints: string[] } {
+function getAssetLinksConfig(): {
+  packageName: string;
+  fingerprints: string[];
+  usingPlaceholder: boolean;
+} {
   const envPkg = String(process.env.TWA_PACKAGE_NAME || '').trim();
   const packageName = /^[a-zA-Z][a-zA-Z0-9_]*(\.[a-zA-Z0-9_]+)+$/.test(envPkg)
     ? envPkg
@@ -22,10 +26,21 @@ function getAssetLinksConfig(): { packageName: string; fingerprints: string[] } 
     .map((s) => s.trim().toUpperCase())
     .filter((fp) => /^([0-9A-F]{2}:){31}[0-9A-F]{2}$/.test(fp));
 
+  const usingPlaceholder = envFps.length === 0;
   return {
     packageName,
-    fingerprints: envFps.length > 0 ? envFps : [ZERO_FINGERPRINT],
+    fingerprints: usingPlaceholder ? [ZERO_FINGERPRINT] : envFps,
+    usingPlaceholder,
   };
+}
+
+if (process.env.NODE_ENV === 'production') {
+  const cfg = getAssetLinksConfig();
+  if (cfg.usingPlaceholder) {
+    console.warn(
+      '[TWA] TWA_SHA256_FINGERPRINTS is not configured; /.well-known/assetlinks.json is returning a placeholder fingerprint. Set TWA_SHA256_FINGERPRINTS before publishing to Google Play.'
+    );
+  }
 }
 
 async function startServer() {

@@ -18,6 +18,7 @@ import {
   calcNightsBetweenDates,
   captureElementToPngAndShare,
   computeStoredRoomPricing,
+  formatDateWithWeekday,
   formatFloorLabel,
   hasBookingOverlap,
   normalizeFloorValue,
@@ -39,12 +40,13 @@ import { DocumentLangSelector, ProgramIconImg } from './ShellComponents';
 export const TransferGuestModal: React.FC<{
   open: boolean;
   rooms: RoomData[];
+  initialSrcRow?: number;
   onClose: () => void;
   onCaptureUndo: (payload: UndoSnapshotPayload, label: string) => void;
   onStateUpdated: (next: AppStateResponse) => void;
   showAlert: (title: string, msg: string, tone: 'info' | 'success' | 'warn' | 'error') => void;
-}> = ({ open, rooms, onClose, onCaptureUndo, onStateUpdated, showAlert }) => {
-  const { t, tf, trType, trError } = useI18n();
+}> = ({ open, rooms, initialSrcRow, onClose, onCaptureUndo, onStateUpdated, showAlert }) => {
+  const { lang, t, tf, trType, trError } = useI18n();
   const floorTag = (floor?: string) => {
     const f = normalizeFloorValue(floor);
     if (!f) return '';
@@ -63,10 +65,14 @@ export const TransferGuestModal: React.FC<{
 
   useEffect(() => {
     if (open) {
-      setSrcRow(occupied[0]?.rowIndex || 0);
+      const matchedSrc =
+        initialSrcRow && occupied.some((r) => r.rowIndex === initialSrcRow)
+          ? initialSrcRow
+          : occupied[0]?.rowIndex || 0;
+      setSrcRow(matchedSrc);
       setDstRow(available[0]?.rowIndex || 0);
     }
-  }, [open, rooms]);
+  }, [open, rooms, initialSrcRow]);
 
   if (!open) return null;
   const selectedSrc = occupied.find((r) => r.rowIndex === srcRow);
@@ -153,8 +159,10 @@ export const TransferGuestModal: React.FC<{
                 </div>
               )}
               <div>
-                <strong>{t.trGuestPeriodLabel}</strong> {selectedSrc.fromDate || '-'} {t.printToWord}{' '}
-                {selectedSrc.toDate || '-'} ({selectedSrc.nights || '0'} {t.nightsUnit})
+                <strong>{t.trGuestPeriodLabel}</strong>{' '}
+                {formatDateWithWeekday(selectedSrc.fromDate, lang) || '-'} {t.printToWord}{' '}
+                {formatDateWithWeekday(selectedSrc.toDate, lang) || '-'} ({selectedSrc.nights || '0'}{' '}
+                {t.nightsUnit})
               </div>
               <div>
                 <strong>{t.dashRemainingPrefix}</strong>{' '}
@@ -203,12 +211,13 @@ export const TransferGuestModal: React.FC<{
 export const TransferReservationModal: React.FC<{
   open: boolean;
   rooms: RoomData[];
+  initialSrcRow?: number;
   onClose: () => void;
   onCaptureUndo: (payload: UndoSnapshotPayload, label: string) => void;
   onStateUpdated: (next: AppStateResponse) => void;
   showAlert: (title: string, msg: string, tone: 'info' | 'success' | 'warn' | 'error') => void;
-}> = ({ open, rooms, onClose, onCaptureUndo, onStateUpdated, showAlert }) => {
-  const { t, tf, trStatus, trType, trError } = useI18n();
+}> = ({ open, rooms, initialSrcRow, onClose, onCaptureUndo, onStateUpdated, showAlert }) => {
+  const { lang, t, tf, trStatus, trType, trError } = useI18n();
   const floorTag = (floor?: string) => {
     const f = normalizeFloorValue(floor);
     if (!f) return '';
@@ -230,11 +239,17 @@ export const TransferReservationModal: React.FC<{
 
   useEffect(() => {
     if (open) {
-      setSrcRow(reserved[0]?.rowIndex || 0);
-      setDstRow(targets[0]?.rowIndex || 0);
+      const matchedSrc =
+        initialSrcRow && reserved.some((r) => r.rowIndex === initialSrcRow)
+          ? initialSrcRow
+          : reserved[0]?.rowIndex || 0;
+      const preferredDst =
+        targets.find((r) => String(r.status || 'متاحة').trim() === 'متاحة') || targets[0];
+      setSrcRow(matchedSrc);
+      setDstRow(preferredDst?.rowIndex || 0);
       setShowConflictConfirm(false);
     }
-  }, [open, rooms]);
+  }, [open, rooms, initialSrcRow]);
 
   if (!open) return null;
   const selectedSrc = reserved.find((r) => r.rowIndex === srcRow);
@@ -341,8 +356,9 @@ export const TransferReservationModal: React.FC<{
                   <strong>{t.rmMobileLabel}:</strong> {selectedSrc.bookingPhone || '-'}
                 </div>
                 <div>
-                  <strong>{t.trGuestPeriodLabel}</strong> {selectedSrc.bookingFrom || '-'}{' '}
-                  {t.printToWord} {selectedSrc.bookingTo || '-'}
+                  <strong>{t.trGuestPeriodLabel}</strong>{' '}
+                  {formatDateWithWeekday(selectedSrc.bookingFrom, lang) || '-'}{' '}
+                  {t.printToWord} {formatDateWithWeekday(selectedSrc.bookingTo, lang) || '-'}
                 </div>
                 <div>
                   <strong>{t.rmDepositLabel}:</strong>{' '}
@@ -1033,6 +1049,12 @@ export const CompanyGroupReportModal: React.FC<{
                 <div className="tabular-nums">
                   <strong>{docI18n.t.printGuestsCol}</strong> {rm.guestsCount}
                 </div>
+                {(rm.fromDate || rm.toDate) && (
+                  <div className="tabular-nums text-[10px] text-slate-700">
+                    {formatDateWithWeekday(rm.fromDate, docLang) || '-'} {docI18n.t.printToWord}{' '}
+                    {formatDateWithWeekday(rm.toDate, docLang) || '-'}
+                  </div>
+                )}
                 <div className="font-extrabold text-emerald-800 border-t border-slate-300 pt-1 tabular-nums">
                   {docI18n.t.archRoomTotalShort} {rm.roomTotal.toLocaleString()} {docI18n.t.currencyIqd}
                 </div>

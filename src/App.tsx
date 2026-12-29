@@ -113,6 +113,7 @@ import {
   compareFloors,
   computeStoredRoomPricing,
   extractFriendlyErrorMessage,
+  formatDateWithWeekday,
   formatFloorLabel,
   formatWhatsappPhone,
   generateQrPngDataUrl,
@@ -151,6 +152,7 @@ const ROOM_TYPES_LIST = ['مفردة', 'مزدوجة', 'ثلاثية', 'رباع
 export default function App() {
   const { lang, t, tf, trStatus, trType, trError, isRtl } = useI18n();
   const [view, setView] = useState<AppView>('loading');
+  const [splashPhase, setSplashPhase] = useState<'active' | 'exiting' | 'gone'>('active');
   const [publicState, setPublicState] = useState<PublicStateResponse | null>(null);
   const [appState, setAppState] = useState<AppStateResponse | null>(null);
   const [currentUser, setCurrentUser] = useState<{ role: UserRole; name: string } | null>(null);
@@ -256,6 +258,8 @@ export default function App() {
 
   const [showTransferGuest, setShowTransferGuest] = useState(false);
   const [showTransferRes, setShowTransferRes] = useState(false);
+  const [transferGuestInitialRow, setTransferGuestInitialRow] = useState<number | undefined>(undefined);
+  const [transferResInitialRow, setTransferResInitialRow] = useState<number | undefined>(undefined);
   const [showGroupCheckout, setShowGroupCheckout] = useState(false);
   const [showHotelMap, setShowHotelMap] = useState(false);
   const [showGroupReport, setShowGroupReport] = useState(false);
@@ -357,12 +361,39 @@ export default function App() {
         setView('setup');
       } else {
         setSetupShowcaseDismissed(true);
+        const restored = await authHelpers.tryRestoreSession().catch(() => ({ restored: false as const }));
+        if (restored.restored && restored.role && restored.name) {
+          if (restored.token) setAuthToken(restored.token);
+          try {
+            const state = await api.getState({
+              includeAdminCollections: restored.role === 'ADMIN',
+            });
+            setCurrentUser({ role: restored.role, name: restored.name });
+            setAppState(state);
+            setView(restored.role === 'ADMIN' ? 'admin' : 'dashboard');
+            return;
+          } catch {
+            // Fall back to public view cleanly if state cannot be restored
+          }
+        }
         setView('public');
       }
     } catch {
       setView('welcome');
     }
   }, []);
+
+  useEffect(() => {
+    if (view !== 'loading' && splashPhase === 'active') {
+      setSplashPhase('exiting');
+    }
+  }, [view, splashPhase]);
+
+  useEffect(() => {
+    if (splashPhase !== 'exiting') return;
+    const exitTimer = window.setTimeout(() => setSplashPhase('gone'), 320);
+    return () => window.clearTimeout(exitTimer);
+  }, [splashPhase]);
 
   useEffect(() => {
     setOnSessionExpired(() => {
@@ -1130,9 +1161,58 @@ export default function App() {
           }`}
         >
           {view === 'loading' && (
-            <div className="max-w-md mx-auto mt-16 p-8 text-center">
+            <div className="hidden sm:block max-w-md mx-auto mt-16 p-8 text-center">
               <div className="w-10 h-10 border-4 border-[var(--theme-accent-primary)] border-t-transparent rounded-full animate-spin mx-auto mb-3" />
               <p className="text-sm font-bold text-[var(--theme-text-muted)]">{t.syncingData}</p>
+            </div>
+          )}
+
+          {splashPhase !== 'gone' && (
+            <div
+              className={`sm:hidden fixed inset-0 z-[120] flex flex-col items-center justify-center px-6 rtm-splash-overlay ${
+                splashPhase === 'exiting' ? 'is-exiting' : ''
+              }`}
+              role="status"
+              aria-live="polite"
+              aria-label={t.syncingData}
+            >
+              <div className="relative flex items-center justify-center mb-5">
+                <div
+                  className="rtm-splash-glow absolute w-36 h-36 rounded-full"
+                  aria-hidden="true"
+                />
+                <div className="rtm-splash-logo relative w-20 h-20 rounded-[22px] p-2 bg-[var(--app-surface)] shadow-xl border border-[var(--theme-border-soft)] flex items-center justify-center">
+                  <img
+                    src="/pwa-192x192.png"
+                    alt="RTM"
+                    width={64}
+                    height={64}
+                    decoding="async"
+                    className="w-full h-full object-contain rounded-[14px]"
+                  />
+                </div>
+              </div>
+
+              <div
+                dir="ltr"
+                className="flex items-center gap-2 text-2xl font-extrabold tracking-[0.22em] text-[var(--theme-text-main)]"
+                aria-hidden="true"
+              >
+                <span className="rtm-splash-letter rtm-splash-letter-1">R</span>
+                <span className="rtm-splash-letter rtm-splash-letter-2">T</span>
+                <span className="rtm-splash-letter rtm-splash-letter-3">M</span>
+              </div>
+
+              <p className="rtm-splash-sub mt-2 text-xs font-semibold text-[var(--theme-text-muted)] text-center">
+                {t.syncingData}
+              </p>
+
+              <div
+                className="mt-5 w-28 h-[2.5px] rounded-full bg-[var(--theme-border-soft)] overflow-hidden"
+                aria-hidden="true"
+              >
+                <div className="rtm-splash-bar-fill h-full rounded-full" />
+              </div>
             </div>
           )}
 
@@ -2040,14 +2120,14 @@ export default function App() {
                           : '';
 
                   const badgeCls = isMaint
-                    ? 'bg-slate-600 text-white'
+                    ? 'bg-slate-200 text-slate-800 border border-slate-300 dark:bg-slate-700/75 dark:text-slate-100 dark:border-slate-500/70'
                     : isClean
-                      ? 'bg-sky-600 text-white'
+                      ? 'bg-sky-100 text-sky-800 border border-sky-300/80 dark:bg-sky-900/60 dark:text-sky-100 dark:border-sky-600/60'
                       : isOcc
-                        ? 'bg-rose-600 text-white'
+                        ? 'bg-rose-100 text-rose-800 border border-rose-300/80 dark:bg-rose-900/60 dark:text-rose-100 dark:border-rose-600/60'
                         : isRes
-                          ? 'bg-amber-400 text-slate-950'
-                          : 'bg-emerald-600 text-white';
+                          ? 'bg-amber-100 text-amber-900 border border-amber-300/80 dark:bg-amber-900/60 dark:text-amber-100 dark:border-amber-600/60'
+                          : 'bg-emerald-100 text-emerald-800 border border-emerald-300/80 dark:bg-emerald-900/60 dark:text-emerald-100 dark:border-emerald-600/60';
 
                   const statusLabel = isMaint
                     ? trStatus('تحت الصيانة')
@@ -2059,63 +2139,98 @@ export default function App() {
                           ? trStatus('محجوزة')
                           : trStatus('متاحة');
 
+                  const mobileStatusLabel =
+                    lang === 'ar'
+                      ? isMaint
+                        ? 'صيانة'
+                        : isClean
+                          ? 'تنظيف'
+                          : statusLabel
+                      : lang === 'en' && isMaint
+                        ? 'Maint.'
+                        : statusLabel;
+
+                  const isFloorGrouped = groupByFloor && hasAnyFloorAssigned;
+                  const fmtDateNoYear = (iso?: string | null) =>
+                    formatDateWithWeekday(iso, lang).replace(/(\d{2}\/\d{2})\/\d{4}/, '$1') || '-';
+                  const mobileRemainingLabel = t.dashRemainingPrefix.replace(/[:：]\s*$/, '');
+
                   return (
                     <button
                       key={rm.id}
                       type="button"
                       onClick={() => setSelectedRoom(rm)}
-                      className={`room-card ${cardVariant} p-2 sm:p-4 min-h-[76px] sm:min-h-0 text-center sm:text-start flex flex-col items-center sm:items-stretch justify-center sm:justify-between gap-1.5 sm:gap-2 min-w-0`}
+                      className={`room-card ${cardVariant} p-2.5 sm:p-4 min-h-0 text-start flex flex-col items-stretch justify-between gap-1.5 sm:gap-2 min-w-0`}
                     >
                       <div className="w-full min-w-0">
-                        <div className="flex flex-col sm:flex-row justify-center sm:justify-between items-center gap-1 sm:gap-2 sm:mb-1.5">
-                          <h5 className="text-base sm:text-lg font-extrabold mb-0 tabular-nums leading-tight">
+                        <div className="flex flex-row justify-between items-center gap-1 sm:gap-2 mb-1 sm:mb-1.5 min-w-0">
+                          <h5 className="text-sm sm:text-lg font-extrabold mb-0 tabular-nums leading-tight truncate">
                             <span className="hidden sm:inline">{t.publicRoomUnit} </span>
                             {rm.number}
                           </h5>
-                          <span className={`px-1.5 sm:px-2.5 py-0.5 rounded-lg text-[10px] sm:text-[11px] font-extrabold leading-tight max-w-full truncate ${badgeCls}`}>
-                            {statusLabel}
+                          <span className={`px-1.5 sm:px-2.5 py-0.5 rounded-lg text-[10px] sm:text-[11px] font-extrabold leading-tight max-w-full truncate shrink-0 ${badgeCls}`}>
+                            <span className="sm:hidden">{mobileStatusLabel}</span>
+                            <span className="hidden sm:inline">{statusLabel}</span>
                           </span>
                         </div>
 
-                        {isOcc && (
-                          <div className="sm:hidden mt-1 w-full min-w-0 space-y-0.5 text-center">
-                            <div className="text-[10px] font-bold leading-tight truncate text-[var(--theme-text-main)]">
-                              {rm.guestName || t.dashResidentFallback}
-                            </div>
-                            {rm.companyName && (
-                              <div className="text-[9px] font-extrabold leading-tight truncate px-1 py-0.5 rounded bg-teal-600/15 text-teal-800 dark:text-teal-200 border border-teal-500/25">
-                                {rm.companyName}
-                              </div>
-                            )}
-                          </div>
-                        )}
-
-                        <div className="hidden sm:block">
-                        <div className="text-xs font-semibold text-[var(--theme-text-muted)] mb-2 flex flex-wrap items-center gap-x-1.5 gap-y-0.5">
-                          <span>
+                        <div>
+                        <div className="text-[11px] sm:text-xs font-semibold text-[var(--theme-text-muted)] mb-1.5 sm:mb-2 flex flex-wrap items-center gap-x-1 sm:gap-x-1.5 gap-y-0.5 leading-snug">
+                          <span className="inline-flex sm:hidden items-center gap-1">
+                            <span>{trType(rm.type)}</span>
+                            <span>•</span>
+                            <span className="inline-flex items-center gap-0.5 tabular-nums">
+                              <BedDouble className="w-3 h-3 shrink-0" />
+                              {rm.beds}
+                            </span>
+                          </span>
+                          <span className="hidden sm:inline">
                             {trType(rm.type)} • {tf('publicBedsCountLabel', { beds: rm.beds })}
                           </span>
                           {cleanFloor && (
-                            <span className="inline-block px-1.5 py-0.5 rounded bg-black/5 dark:bg-white/10 text-[10px] font-bold text-[var(--theme-text-main)]">
-                              {formatFloorLabel(cleanFloor, floorLabels)}
-                            </span>
+                            <>
+                              {!isFloorGrouped && (
+                                <span
+                                  className="inline-flex sm:hidden items-center gap-0.5 text-[10px] font-bold text-[var(--theme-text-muted)] tabular-nums"
+                                  title={formatFloorLabel(cleanFloor, floorLabels)}
+                                >
+                                  <span className="opacity-60 me-0.5">•</span>
+                                  <Layers className="w-2.5 h-2.5 shrink-0 opacity-75" />
+                                  <span>{cleanFloor}</span>
+                                </span>
+                              )}
+                              <span className="hidden sm:inline-block px-1.5 py-0.5 rounded bg-black/5 dark:bg-white/10 text-[10px] font-bold text-[var(--theme-text-main)]">
+                                {formatFloorLabel(cleanFloor, floorLabels)}
+                              </span>
+                            </>
                           )}
                         </div>
 
                         {isOcc && (
-                          <div className="space-y-1 text-xs border-t border-black/10 dark:border-white/10 pt-2">
+                          <div className="space-y-1 text-[11px] sm:text-xs border-t border-black/10 dark:border-white/10 pt-1.5 sm:pt-2 min-w-0">
                             <div className="font-extrabold truncate">
-                              {t.dashGuestPrefix} {rm.guestName || t.dashResidentFallback}
+                              <span className="hidden sm:inline">{t.dashGuestPrefix} </span>
+                              {rm.guestName || t.dashResidentFallback}
                             </div>
                             {rm.companyName && (
                               <div className="group-badge-pill">
-                                <Briefcase className="w-3.5 h-3.5" />
-                                <span>{rm.companyName}</span>
+                                <Briefcase className="w-3 h-3 sm:w-3.5 sm:h-3.5 shrink-0" />
+                                <span className="truncate">{rm.companyName}</span>
                               </div>
                             )}
-                            <div className="text-[var(--theme-text-muted)] tabular-nums">
-                              {rm.fromDate || '-'} {isRtl ? '←' : '→'} {rm.toDate || '-'} (
-                              {rm.nights || 0} {t.nightSingle})
+                            <div className="text-[10px] sm:text-xs leading-snug text-[var(--theme-text-muted)] tabular-nums">
+                              <span className="sm:hidden">
+                                {fmtDateNoYear(rm.fromDate)}{' '}
+                                {isRtl ? '←' : '→'}{' '}
+                                {fmtDateNoYear(rm.toDate)} (
+                                {rm.nights || 0} {t.nightSingle})
+                              </span>
+                              <span className="hidden sm:inline">
+                                {formatDateWithWeekday(rm.fromDate, lang) || '-'}{' '}
+                                {isRtl ? '←' : '→'}{' '}
+                                {formatDateWithWeekday(rm.toDate, lang) || '-'} (
+                                {rm.nights || 0} {t.nightSingle})
+                              </span>
                             </div>
                             {dueSt && (
                               <div
@@ -2123,22 +2238,27 @@ export default function App() {
                                   dueSt === 'overdue' ? 'is-overdue' : 'is-today'
                                 }`}
                               >
-                                <Clock className="w-3 h-3" />
-                                <span>
+                                <Clock className="w-3 h-3 shrink-0" />
+                                <span className="truncate">
                                   {dueSt === 'overdue' ? t.dashDueOverdue : t.dashDueToday}
                                 </span>
                               </div>
                             )}
                             {!rm.companyName && pricing.remainingAmount > 0 && (
-                              <div className="font-extrabold text-rose-600 dark:text-rose-400 tabular-nums">
-                                {t.dashRemainingPrefix} {pricing.remainingAmount.toLocaleString()}{' '}
-                                {t.currencyIqd}
+                              <div className="text-[10px] sm:text-xs leading-snug font-extrabold text-rose-600 dark:text-rose-400 tabular-nums">
+                                <span className="sm:hidden">
+                                  {mobileRemainingLabel} {pricing.remainingAmount.toLocaleString()}
+                                </span>
+                                <span className="hidden sm:inline">
+                                  {t.dashRemainingPrefix} {pricing.remainingAmount.toLocaleString()}{' '}
+                                  {t.currencyIqd}
+                                </span>
                               </div>
                             )}
                             {(openRequestsByRoom[rm.number.trim().toUpperCase()] || 0) > 0 && (
-                              <div className="inline-flex items-center gap-1 mt-1 px-2 py-0.5 rounded-md bg-amber-500 text-slate-950 text-[11px] font-extrabold tabular-nums">
-                                <BellRing className="w-3 h-3" />
-                                <span>
+                              <div className="inline-flex items-center gap-1 mt-1 px-1.5 sm:px-2 py-0.5 rounded-md bg-amber-500 text-slate-950 text-[10px] sm:text-[11px] font-extrabold tabular-nums max-w-full">
+                                <BellRing className="w-3 h-3 shrink-0" />
+                                <span className="truncate">
                                   {tf('gsRoomBadgeShort', {
                                     count: openRequestsByRoom[rm.number.trim().toUpperCase()],
                                   })}
@@ -2149,32 +2269,48 @@ export default function App() {
                         )}
 
                         {!isOcc && !isMaint && !isClean && !isRes && (
-                          <div className="text-[11px] text-[var(--theme-text-muted)] font-semibold pt-1">
+                          <div className="hidden sm:block text-[11px] text-[var(--theme-text-muted)] font-semibold pt-1 leading-snug">
                             {t.dashManageStayHint}
                           </div>
                         )}
 
                         {isClean && (
-                          <div className="text-xs text-sky-700 dark:text-sky-300 font-bold flex items-center gap-1.5 pt-1">
-                            <Sparkles className="w-3.5 h-3.5" />
+                          <div className="hidden sm:flex text-xs text-sky-700 dark:text-sky-300 font-bold items-center gap-1.5 pt-1 leading-snug">
+                            <Sparkles className="w-3.5 h-3.5 shrink-0" />
                             <span>{t.dashWaitingCleanHint}</span>
                           </div>
                         )}
 
                         {isMaint && (
-                          <div className="text-xs text-slate-600 dark:text-slate-300 font-bold flex items-center gap-1.5 pt-1">
-                            <Wrench className="w-3.5 h-3.5" />
+                          <div className="hidden sm:flex text-xs text-slate-600 dark:text-slate-300 font-bold items-center gap-1.5 pt-1 leading-snug">
+                            <Wrench className="w-3.5 h-3.5 shrink-0" />
                             <span>{t.dashMaintDisabledHint}</span>
                           </div>
                         )}
 
                         {isRes && (
-                          <div className="booking-alert-pill">
-                            <Bookmark className="w-3.5 h-3.5 shrink-0" />
-                            <span className="truncate">
-                              {t.dashBookingPill} {rm.bookingCustomer || '-'} ({rm.bookingFrom || '-'})
-                            </span>
-                          </div>
+                          <>
+                            <div className="sm:hidden">
+                              <div className="booking-alert-pill">
+                                <span className="flex items-center gap-1 w-full min-w-0">
+                                  <Bookmark className="w-3 h-3 shrink-0" />
+                                  <span className="truncate">{rm.bookingCustomer || '-'}</span>
+                                </span>
+                                <span className="tabular-nums opacity-90 ps-4">
+                                  {fmtDateNoYear(rm.bookingFrom)}
+                                </span>
+                              </div>
+                            </div>
+                            <div className="hidden sm:block">
+                              <div className="booking-alert-pill">
+                                <Bookmark className="w-3.5 h-3.5 shrink-0" />
+                                <span className="truncate">
+                                  {t.dashBookingPill} {rm.bookingCustomer || '-'} (
+                                  {formatDateWithWeekday(rm.bookingFrom, lang) || '-'})
+                                </span>
+                              </div>
+                            </div>
+                          </>
                         )}
                         </div>
                       </div>
@@ -2248,7 +2384,7 @@ export default function App() {
                             </button>
                             {isExpanded && (
                               <div
-                                className={`border-t border-[var(--theme-border-soft)] p-2 sm:p-3.5 grid grid-cols-3 sm:grid-cols-2 lg:grid-cols-3 gap-2 sm:gap-3.5 ${
+                                className={`border-t border-[var(--theme-border-soft)] p-2 sm:p-3.5 grid grid-cols-2 lg:grid-cols-3 gap-2 sm:gap-3.5 ${
                                   sidebarCollapsed
                                     ? 'xl:grid-cols-4 2xl:grid-cols-5'
                                     : 'xl:grid-cols-4'
@@ -2266,7 +2402,7 @@ export default function App() {
 
                 return (
                   <div
-                    className={`grid grid-cols-3 sm:grid-cols-2 lg:grid-cols-3 gap-2 sm:gap-3.5 ${
+                    className={`grid grid-cols-2 lg:grid-cols-3 gap-2 sm:gap-3.5 ${
                       sidebarCollapsed ? 'xl:grid-cols-4 2xl:grid-cols-5' : 'xl:grid-cols-4'
                     }`}
                   >
@@ -2346,6 +2482,16 @@ export default function App() {
             setServiceRoomFilter(rmNum);
             setShowServiceRequestsModal(true);
           }}
+          onOpenTransferGuest={(srcRowIndex) => {
+            setSelectedRoom(null);
+            setTransferGuestInitialRow(srcRowIndex);
+            setShowTransferGuest(true);
+          }}
+          onOpenTransferReservation={(srcRowIndex) => {
+            setSelectedRoom(null);
+            setTransferResInitialRow(srcRowIndex);
+            setShowTransferRes(true);
+          }}
         />
         </Suspense>
       )}
@@ -2401,7 +2547,11 @@ export default function App() {
           <TransferGuestModal
             open={showTransferGuest}
             rooms={appState.rooms}
-            onClose={() => setShowTransferGuest(false)}
+            initialSrcRow={transferGuestInitialRow}
+            onClose={() => {
+              setShowTransferGuest(false);
+              setTransferGuestInitialRow(undefined);
+            }}
             onCaptureUndo={(payload, label) => setUndoItem({ payload, label })}
             onStateUpdated={handleStateUpdated}
             showAlert={showAlert}
@@ -2409,7 +2559,11 @@ export default function App() {
           <TransferReservationModal
             open={showTransferRes}
             rooms={appState.rooms}
-            onClose={() => setShowTransferRes(false)}
+            initialSrcRow={transferResInitialRow}
+            onClose={() => {
+              setShowTransferRes(false);
+              setTransferResInitialRow(undefined);
+            }}
             onCaptureUndo={(payload, label) => setUndoItem({ payload, label })}
             onStateUpdated={handleStateUpdated}
             showAlert={showAlert}

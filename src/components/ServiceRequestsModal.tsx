@@ -186,7 +186,7 @@ export const ServiceRequestsModal: React.FC<Props> = ({
         onClick={(e) => e.stopPropagation()}
       >
         {/* Header */}
-        <div className="flex items-center justify-between gap-2 px-5 py-3.5 [background:var(--theme-banner-grad)] text-white shrink-0">
+        <div className="flex items-center justify-between gap-2 px-4 py-2.5 [background:var(--theme-banner-grad)] text-white shrink-0">
           <div className="flex items-center gap-2 min-w-0">
             <BellRing className="w-5 h-5 shrink-0" />
             <h5 className="font-extrabold text-sm sm:text-base mb-0 truncate">
@@ -216,7 +216,7 @@ export const ServiceRequestsModal: React.FC<Props> = ({
         </div>
 
         {/* Tabs & optional browser alerts toggle */}
-        <div className="px-4 py-3 border-b border-[var(--theme-border-soft)] flex items-center justify-between gap-2 flex-wrap shrink-0">
+        <div className="px-4 py-2 border-b border-[var(--theme-border-soft)] flex items-center justify-between gap-2 flex-wrap shrink-0">
           <div className="flex items-center gap-1.5 flex-wrap">
             {tabs.map((tb) => (
               <button

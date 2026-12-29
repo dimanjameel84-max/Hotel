@@ -59,6 +59,18 @@ import {
   getPersistedPublicMedia,
   setPersistedPublicMedia,
 } from './mediaPersistCache';
+import { isRemoteHttpUrl, tryUploadDataUrlToStorage } from './firebaseStorageMedia';
+import {
+  CollectionTtlCache,
+  fetchOrderedPage,
+  tsMillis,
+  type PageCursor,
+} from './firestoreQueries';
+import {
+  clearPersistedSessionMeta,
+  loadPersistedSessionMeta,
+  savePersistedSessionMeta,
+} from './sessionPersistence';
 import {
   calcNightsBetweenDates,
   collectHotelUniquePhones,
@@ -462,6 +474,7 @@ export function setActiveSessionToken(_token: string) {
 
 export function clearActiveSessionToken() {
   activeSession = null;
+  clearPersistedSessionMeta();
   actorTickets.clear();
   mediaCache.clear();
   cachedHotelId = '';
@@ -469,6 +482,64 @@ export function clearActiveSessionToken() {
   cachedLicenseActive = true;
   cachedLicenseExpiryDate = '';
   cachedArchiveState = null;
+  invalidateFinancialCaches();
+}
+
+function setActiveSession(sess: HotelSession): void {
+  activeSession = sess;
+  const uid = auth.currentUser?.uid;
+  if (uid) {
+    savePersistedSessionMeta({
+      uid,
+      hotelId: sess.hotelId,
+      role: sess.role,
+      name: sess.name,
+      expiresAt: sess.expiresAt,
+    });
+  }
+}
+
+export async function tryRestoreSession(): Promise<{
+  restored: boolean;
+  role?: UserRole;
+  name?: string;
+  hotelId?: string;
+  token?: string;
+}> {
+  const meta = loadPersistedSessionMeta();
+  if (!meta) return { restored: false };
+  const user = await waitForAuthReady();
+  if (!user || !user.emailVerified || user.uid !== meta.uid) {
+    clearPersistedSessionMeta();
+    return { restored: false };
+  }
+  const authorized = await isCurrentUserAuthorizedStaff(meta.hotelId).catch(() => false);
+  if (!authorized) {
+    clearPersistedSessionMeta();
+    return { restored: false };
+  }
+  const token = generateSafeId('sess');
+  activeSession = {
+    token,
+    hotelId: meta.hotelId,
+    role: meta.role,
+    name: meta.name,
+    expiresAt: Date.now() + SESSION_TTL_MS,
+  };
+  savePersistedSessionMeta({
+    uid: user.uid,
+    hotelId: meta.hotelId,
+    role: meta.role,
+    name: meta.name,
+    expiresAt: activeSession.expiresAt,
+  });
+  return {
+    restored: true,
+    role: meta.role,
+    name: meta.name,
+    hotelId: meta.hotelId,
+    token,
+  };
 }
 
 /* ==================== Sanitizers (matching blueprint bounds) ==================== */
@@ -557,6 +628,7 @@ function cleanExternalOrRefUrl(v: unknown): string {
 function requireHotelSession(): HotelSession {
   if (!activeSession || Date.now() > activeSession.expiresAt || !auth.currentUser) {
     activeSession = null;
+    clearPersistedSessionMeta();
     if (sessionExpiredHandler) sessionExpiredHandler();
     throw new Error('SESSION_EXPIRED');
   }
@@ -564,6 +636,13 @@ function requireHotelSession(): HotelSession {
     throw new Error('انتهت صلاحية تفعيل النظام. يرجى التواصل مع واتساب النظام (009647701608277) لتجديد الترخيص.');
   }
   activeSession.expiresAt = Date.now() + SESSION_TTL_MS;
+  savePersistedSessionMeta({
+    uid: auth.currentUser.uid,
+    hotelId: activeSession.hotelId,
+    role: activeSession.role,
+    name: activeSession.name,
+    expiresAt: activeSession.expiresAt,
+  });
   return activeSession;
 }
 
@@ -620,6 +699,19 @@ async function persistMediaIfDataUrl(
   }
 
   const mediaId = generateSafeId('med');
+
+  // Prefer Firebase Storage to avoid storing base64 blobs inside Firestore docs.
+  // Falls back cleanly to hotel_media if Storage bucket/rules are not yet enabled.
+  const storageUrl = await tryUploadDataUrlToStorage({
+    hotelId,
+    mediaId,
+    scope,
+    dataUrl: raw,
+  });
+  if (storageUrl) {
+    return storageUrl;
+  }
+
   const path = `hotels/${hotelId}/hotel_media/${mediaId}`;
   try {
     await setDoc(hotelSubDocRef(hotelId, 'hotel_media', mediaId), {
@@ -642,6 +734,7 @@ async function persistMediaIfDataUrl(
 async function resolveMediaRef(refOrUrl: string, hotelId: string): Promise<string> {
   const raw = String(refOrUrl || '').trim();
   if (!raw) return '';
+  if (isRemoteHttpUrl(raw)) return raw;
   if (!raw.startsWith('media:')) return raw;
   const mediaId = raw.slice(6).trim();
   if (!mediaId || !hotelId) return '';
@@ -995,28 +1088,55 @@ async function readRoomsDocs(providedHotelId?: string): Promise<RoomDoc[]> {
   const resolvedOwner = await resolveHotelOwnerUid(hotelId);
   const path = `hotels/${hotelId}/rooms`;
   try {
-    const q = query(
-      hotelColRef(hotelId, 'rooms'),
-      where('ownerUid', '==', resolvedOwner),
-      limit(200)
-    );
-    const snap = await getDocs(q);
-    const list = snap.docs.map((d) => d.data() as RoomDoc);
-    list.sort((a, b) => Number(a.rowIndex) - Number(b.rowIndex));
-    return list;
+    const page = await fetchOrderedPage<RoomDoc>(hotelColRef(hotelId, 'rooms'), 'rooms_rowIndex', {
+      ownerUid: resolvedOwner,
+      orderField: 'rowIndex',
+      orderDirection: 'asc',
+      pageSize: 300,
+      sortFallback: (a, b) => Number(a.rowIndex || 0) - Number(b.rowIndex || 0),
+    });
+    return page.items;
   } catch (err) {
     handleFirestoreError(err, OperationType.LIST, path);
   }
 }
 
 const ARCHIVE_CACHE_TTL_MS = 60 * 1000;
-let cachedArchiveState: { hotelId: string; ownerUid: string; fetchedAt: number; docs: ArchiveDoc[] } | null = null;
+const FINANCIAL_CACHE_TTL_MS = 60 * 1000;
+const DEFAULT_ARCHIVE_PAGE_SIZE = 200;
+const DEFAULT_FINANCIAL_PAGE_SIZE = 150;
+const DEFAULT_AUDIT_PAGE_SIZE = 150;
+
+let cachedArchiveState: {
+  hotelId: string;
+  ownerUid: string;
+  fetchedAt: number;
+  docs: ArchiveDoc[];
+  lastDoc: PageCursor;
+  hasMore: boolean;
+} | null = null;
+
+const expensesCache = new CollectionTtlCache<ExpenseDoc>(FINANCIAL_CACHE_TTL_MS);
+const hrEntriesCache = new CollectionTtlCache<HrEntryDoc>(FINANCIAL_CACHE_TTL_MS);
+const vouchersCache = new CollectionTtlCache<VoucherDoc>(FINANCIAL_CACHE_TTL_MS);
+const auditLogsCache = new CollectionTtlCache<AuditLogDoc>(FINANCIAL_CACHE_TTL_MS);
 
 function invalidateArchiveCache() {
   cachedArchiveState = null;
 }
 
-async function readArchiveDocs(providedHotelId?: string, forceRefresh = false): Promise<ArchiveDoc[]> {
+function invalidateFinancialCaches() {
+  expensesCache.invalidate();
+  hrEntriesCache.invalidate();
+  vouchersCache.invalidate();
+  auditLogsCache.invalidate();
+}
+
+async function readArchiveDocs(
+  providedHotelId?: string,
+  forceRefresh = false,
+  pageSize = DEFAULT_ARCHIVE_PAGE_SIZE
+): Promise<ArchiveDoc[]> {
   const hotelId = await requireActiveHotelId(providedHotelId);
   const resolvedOwner = await resolveHotelOwnerUid(hotelId);
   if (
@@ -1030,16 +1150,27 @@ async function readArchiveDocs(providedHotelId?: string, forceRefresh = false): 
   }
   const path = `hotels/${hotelId}/archive`;
   try {
-    const q = query(
-      hotelColRef(hotelId, 'archive'),
-      where('ownerUid', '==', resolvedOwner),
-      limit(500)
-    );
-    const snap = await getDocs(q);
-    const docs = snap.docs.map((d) => d.data() as ArchiveDoc);
-    cachedArchiveState = { hotelId, ownerUid: resolvedOwner, fetchedAt: Date.now(), docs };
-    void saveArchiveSnapshot(hotelId, docs);
-    return docs;
+    const page = await fetchOrderedPage<ArchiveDoc>(hotelColRef(hotelId, 'archive'), 'archive_createdAt', {
+      ownerUid: resolvedOwner,
+      orderField: 'createdAt',
+      orderDirection: 'desc',
+      pageSize,
+      sortFallback: (a, b) => {
+        const diff = tsMillis(b.createdAt) - tsMillis(a.createdAt);
+        if (diff !== 0) return diff;
+        return String(b.checkoutDay || '').localeCompare(String(a.checkoutDay || ''));
+      },
+    });
+    cachedArchiveState = {
+      hotelId,
+      ownerUid: resolvedOwner,
+      fetchedAt: Date.now(),
+      docs: page.items,
+      lastDoc: page.lastDoc,
+      hasMore: page.hasMore,
+    };
+    void saveArchiveSnapshot(hotelId, page.items);
+    return page.items;
   } catch (err) {
     if (shouldFallbackOffline(err)) {
       const localArc = await loadArchiveSnapshot<ArchiveDoc>(hotelId);
@@ -1047,6 +1178,50 @@ async function readArchiveDocs(providedHotelId?: string, forceRefresh = false): 
     }
     handleFirestoreError(err, OperationType.LIST, path);
   }
+}
+
+async function readMoreArchiveDocs(
+  providedHotelId?: string,
+  pageSize = DEFAULT_ARCHIVE_PAGE_SIZE
+): Promise<{ docs: ArchiveDoc[]; hasMore: boolean }> {
+  const hotelId = await requireActiveHotelId(providedHotelId);
+  const resolvedOwner = await resolveHotelOwnerUid(hotelId);
+  if (
+    !cachedArchiveState ||
+    cachedArchiveState.hotelId !== hotelId ||
+    cachedArchiveState.ownerUid !== resolvedOwner
+  ) {
+    const docs = await readArchiveDocs(hotelId, true, pageSize);
+    return { docs, hasMore: Boolean(cachedArchiveState?.hasMore) };
+  }
+  if (!cachedArchiveState.hasMore || !cachedArchiveState.lastDoc) {
+    return { docs: cachedArchiveState.docs, hasMore: false };
+  }
+  const page = await fetchOrderedPage<ArchiveDoc>(hotelColRef(hotelId, 'archive'), 'archive_createdAt', {
+    ownerUid: resolvedOwner,
+    orderField: 'createdAt',
+    orderDirection: 'desc',
+    pageSize,
+    cursor: cachedArchiveState.lastDoc,
+  });
+  const seen = new Set(cachedArchiveState.docs.map((d) => d.id));
+  const merged = [...cachedArchiveState.docs];
+  for (const item of page.items) {
+    if (!seen.has(item.id)) {
+      merged.push(item);
+      seen.add(item.id);
+    }
+  }
+  cachedArchiveState = {
+    hotelId,
+    ownerUid: resolvedOwner,
+    fetchedAt: Date.now(),
+    docs: merged,
+    lastDoc: page.lastDoc,
+    hasMore: page.hasMore,
+  };
+  void saveArchiveSnapshot(hotelId, merged);
+  return { docs: merged, hasMore: page.hasMore };
 }
 
 function buildAuditLogPayload(params: {
@@ -1105,84 +1280,127 @@ async function recordAuditLog(params: {
         ownerUid,
       })
     );
+    auditLogsCache.invalidate();
   } catch (err) {
     console.warn('Audit log write skipped:', err);
   }
 }
 
-async function readAuditLogsDocs(providedHotelId?: string): Promise<AuditLogDoc[]> {
+async function readAuditLogsDocs(
+  providedHotelId?: string,
+  forceRefresh = false,
+  pageSize = DEFAULT_AUDIT_PAGE_SIZE
+): Promise<AuditLogDoc[]> {
   const hotelId = await requireActiveHotelId(providedHotelId);
   const resolvedOwner = await resolveHotelOwnerUid(hotelId);
+  const cached = !forceRefresh ? auditLogsCache.get(hotelId, resolvedOwner) : null;
+  if (cached) return cached.items;
   const path = `hotels/${hotelId}/audit_logs`;
   try {
-    const q = query(
+    const page = await fetchOrderedPage<AuditLogDoc>(
       hotelColRef(hotelId, 'audit_logs'),
-      where('ownerUid', '==', resolvedOwner),
-      limit(300)
+      'audit_logs_createdAt',
+      {
+        ownerUid: resolvedOwner,
+        orderField: 'createdAt',
+        orderDirection: 'desc',
+        pageSize,
+        sortFallback: (a, b) => tsMillis(b.createdAt) - tsMillis(a.createdAt),
+      }
     );
-    const snap = await getDocs(q);
-    return snap.docs.map((d) => d.data() as AuditLogDoc);
+    auditLogsCache.set(hotelId, resolvedOwner, page.items, page.lastDoc, page.hasMore);
+    return page.items;
   } catch (err) {
     handleFirestoreError(err, OperationType.LIST, path);
   }
 }
 
-async function readExpensesDocs(providedHotelId?: string): Promise<ExpenseDoc[]> {
+async function readExpensesDocs(
+  providedHotelId?: string,
+  forceRefresh = false,
+  pageSize = DEFAULT_FINANCIAL_PAGE_SIZE
+): Promise<ExpenseDoc[]> {
   const hotelId = await requireActiveHotelId(providedHotelId);
   const resolvedOwner = await resolveHotelOwnerUid(hotelId);
+  const cached = !forceRefresh ? expensesCache.get(hotelId, resolvedOwner) : null;
+  if (cached) return cached.items;
   const path = `hotels/${hotelId}/expenses`;
   try {
-    const q = query(
+    const page = await fetchOrderedPage<ExpenseDoc>(
       hotelColRef(hotelId, 'expenses'),
-      where('ownerUid', '==', resolvedOwner),
-      limit(500)
+      'expenses_expenseDate',
+      {
+        ownerUid: resolvedOwner,
+        orderField: 'expenseDate',
+        orderDirection: 'desc',
+        pageSize,
+        sortFallback: (a, b) => String(b.expenseDate || '').localeCompare(String(a.expenseDate || '')),
+      }
     );
-    const snap = await getDocs(q);
-    const list = snap.docs.map((d) => d.data() as ExpenseDoc);
-    list.sort((a, b) => (b.expenseDate || '').localeCompare(a.expenseDate || ''));
-    return list;
+    expensesCache.set(hotelId, resolvedOwner, page.items, page.lastDoc, page.hasMore);
+    return page.items;
   } catch (err) {
     handleFirestoreError(err, OperationType.LIST, path);
   }
 }
 
-async function readHrEntriesDocs(providedHotelId?: string): Promise<HrEntryDoc[]> {
+async function readHrEntriesDocs(
+  providedHotelId?: string,
+  forceRefresh = false,
+  pageSize = DEFAULT_FINANCIAL_PAGE_SIZE
+): Promise<HrEntryDoc[]> {
   const hotelId = await requireActiveHotelId(providedHotelId);
   const resolvedOwner = await resolveHotelOwnerUid(hotelId);
+  const cached = !forceRefresh ? hrEntriesCache.get(hotelId, resolvedOwner) : null;
+  if (cached) return cached.items;
   const path = `hotels/${hotelId}/hr_entries`;
   try {
-    const q = query(
+    const page = await fetchOrderedPage<HrEntryDoc>(
       hotelColRef(hotelId, 'hr_entries'),
-      where('ownerUid', '==', resolvedOwner),
-      limit(500)
+      'hr_entries_entryDate',
+      {
+        ownerUid: resolvedOwner,
+        orderField: 'entryDate',
+        orderDirection: 'desc',
+        pageSize,
+        sortFallback: (a, b) => String(b.entryDate || '').localeCompare(String(a.entryDate || '')),
+      }
     );
-    const snap = await getDocs(q);
-    const list = snap.docs.map((d) => d.data() as HrEntryDoc);
-    list.sort((a, b) => (b.entryDate || '').localeCompare(a.entryDate || ''));
-    return list;
+    hrEntriesCache.set(hotelId, resolvedOwner, page.items, page.lastDoc, page.hasMore);
+    return page.items;
   } catch (err) {
     handleFirestoreError(err, OperationType.LIST, path);
   }
 }
 
-async function readVouchersDocs(providedHotelId?: string): Promise<VoucherDoc[]> {
+async function readVouchersDocs(
+  providedHotelId?: string,
+  forceRefresh = false,
+  pageSize = DEFAULT_FINANCIAL_PAGE_SIZE
+): Promise<VoucherDoc[]> {
   const hotelId = await requireActiveHotelId(providedHotelId);
   const resolvedOwner = await resolveHotelOwnerUid(hotelId);
+  const cached = !forceRefresh ? vouchersCache.get(hotelId, resolvedOwner) : null;
+  if (cached) return cached.items;
   const path = `hotels/${hotelId}/vouchers`;
   try {
-    const q = query(
+    const page = await fetchOrderedPage<VoucherDoc>(
       hotelColRef(hotelId, 'vouchers'),
-      where('ownerUid', '==', resolvedOwner),
-      limit(500)
+      'vouchers_voucherDate',
+      {
+        ownerUid: resolvedOwner,
+        orderField: 'voucherDate',
+        orderDirection: 'desc',
+        pageSize,
+        sortFallback: (a, b) => {
+          const dateDiff = String(b.voucherDate || '').localeCompare(String(a.voucherDate || ''));
+          if (dateDiff !== 0) return dateDiff;
+          return String(b.voucherNumber || '').localeCompare(String(a.voucherNumber || ''));
+        },
+      }
     );
-    const snap = await getDocs(q);
-    const list = snap.docs.map((d) => d.data() as VoucherDoc);
-    list.sort((a, b) => {
-      const dateDiff = (b.voucherDate || '').localeCompare(a.voucherDate || '');
-      if (dateDiff !== 0) return dateDiff;
-      return (b.voucherNumber || '').localeCompare(a.voucherNumber || '');
-    });
-    return list;
+    vouchersCache.set(hotelId, resolvedOwner, page.items, page.lastDoc, page.hasMore);
+    return page.items;
   } catch (err) {
     handleFirestoreError(err, OperationType.LIST, path);
   }
@@ -1381,7 +1599,10 @@ export function setOfflineSyncStateRefreshHandler(cb: ((state: AppStateResponse)
   offlineStateRefreshHandler = cb;
 }
 
-async function buildFullAppState(sess: HotelSession): Promise<AppStateResponse> {
+async function buildFullAppState(
+  sess: HotelSession,
+  opts?: { includeAdminCollections?: boolean }
+): Promise<AppStateResponse> {
   const hotelId = sess.hotelId;
   void setOfflineSyncHotel(hotelId);
   let pub: HotelPublicDoc | null = null;
@@ -1442,13 +1663,14 @@ async function buildFullAppState(sess: HotelSession): Promise<AppStateResponse> 
   }
 
   const isAdmin = sess.role === 'ADMIN';
+  const loadAdminCols = isAdmin && opts?.includeAdminCollections !== false;
   const [empDocs, roomDocs, archiveDocs, expenseDocs, hrDocs, voucherDocs] = await Promise.all([
     readEmployeesDocs(hotelId),
     readRoomsDocs(hotelId),
     readArchiveDocs(hotelId),
-    isAdmin ? readExpensesDocs(hotelId) : Promise.resolve([] as ExpenseDoc[]),
-    isAdmin ? readHrEntriesDocs(hotelId) : Promise.resolve([] as HrEntryDoc[]),
-    isAdmin ? readVouchersDocs(hotelId) : Promise.resolve([] as VoucherDoc[]),
+    loadAdminCols ? readExpensesDocs(hotelId) : Promise.resolve([] as ExpenseDoc[]),
+    loadAdminCols ? readHrEntriesDocs(hotelId) : Promise.resolve([] as HrEntryDoc[]),
+    loadAdminCols ? readVouchersDocs(hotelId) : Promise.resolve([] as VoucherDoc[]),
   ]);
 
   const resolvedRooms: RoomData[] = await Promise.all(
@@ -2007,15 +2229,16 @@ export const firestoreApi = {
     saveActiveHotelId(hotelId);
 
     const token = generateSafeId('sess');
-    activeSession = {
+    const createdSession: HotelSession = {
       token,
       hotelId,
       role: 'ADMIN',
       name: 'Admin',
       expiresAt: Date.now() + SESSION_TTL_MS,
     };
+    setActiveSession(createdSession);
 
-    const data = await buildFullAppState(activeSession);
+    const data = await buildFullAppState(createdSession);
     return {
       success: true,
       token,
@@ -2077,13 +2300,13 @@ export const firestoreApi = {
       const ok = await verifyPin(priv.adminPasswordHash, pass);
       if (!ok) throw new Error('الحساب أو الرمز السري غير صحيح.');
       const token = generateSafeId('sess');
-      activeSession = {
+      setActiveSession({
         token,
         hotelId,
         role: 'ADMIN',
         name: 'Admin',
         expiresAt: Date.now() + SESSION_TTL_MS,
-      };
+      });
       return { success: true, token, role: 'ADMIN', name: 'Admin' };
     }
 
@@ -2094,18 +2317,19 @@ export const firestoreApi = {
     if (!ok) throw new Error('الحساب أو الرمز السري غير صحيح.');
 
     const token = generateSafeId('sess');
-    activeSession = {
+    setActiveSession({
       token,
       hotelId,
       role: 'EMP',
       name: emp.name,
       expiresAt: Date.now() + SESSION_TTL_MS,
-    };
+    });
     return { success: true, token, role: 'EMP', name: emp.name };
   },
 
   async logout(): Promise<{ success: boolean }> {
     activeSession = null;
+    clearPersistedSessionMeta();
     actorTickets.clear();
     return { success: true };
   },
@@ -2165,9 +2389,9 @@ export const firestoreApi = {
     }
   },
 
-  async getState(): Promise<AppStateResponse> {
+  async getState(opts?: { includeAdminCollections?: boolean }): Promise<AppStateResponse> {
     const sess = requireHotelSession();
-    return buildFullAppState(sess);
+    return buildFullAppState(sess, opts);
   },
 
   async updateAdminCredentials(
@@ -2200,13 +2424,13 @@ export const firestoreApi = {
         payload: { newPasswordHash: newHash },
       });
       const token = generateSafeId('sess');
-      activeSession = {
+      setActiveSession({
         token,
         hotelId,
         role: 'ADMIN',
         name: 'Admin',
         expiresAt: Date.now() + SESSION_TTL_MS,
-      };
+      });
       return {
         success: true,
         token,
@@ -2264,13 +2488,13 @@ export const firestoreApi = {
     }
 
     const token = generateSafeId('sess');
-    activeSession = {
+    setActiveSession({
       token,
       hotelId,
       role: 'ADMIN',
       name: 'Admin',
       expiresAt: Date.now() + SESSION_TTL_MS,
-    };
+    });
 
     return {
       success: true,
@@ -2727,6 +2951,7 @@ export const firestoreApi = {
       handleFirestoreError(err, OperationType.CREATE, path);
     }
 
+    expensesCache.invalidate();
     return buildFullAppState(sess);
   },
 
@@ -2813,6 +3038,7 @@ export const firestoreApi = {
       }
       handleFirestoreError(err, OperationType.UPDATE, path);
     }
+    expensesCache.invalidate();
     return buildFullAppState(sess);
   },
 
@@ -2849,6 +3075,7 @@ export const firestoreApi = {
       }
       handleFirestoreError(err, OperationType.DELETE, path);
     }
+    expensesCache.invalidate();
     return buildFullAppState(sess);
   },
 
@@ -2974,6 +3201,8 @@ export const firestoreApi = {
       handleFirestoreError(err, OperationType.CREATE, `hotels/${hotelId}/vouchers/${voucherId}`);
     }
 
+    vouchersCache.invalidate();
+    expensesCache.invalidate();
     const state = await buildFullAppState(sess);
     return { state, voucher: created };
   },
@@ -3014,6 +3243,8 @@ export const firestoreApi = {
       if (shouldFallbackOffline(err)) return queueDelVoucher();
       handleFirestoreError(err, OperationType.DELETE, `hotels/${hotelId}/vouchers/${voucherId}`);
     }
+    vouchersCache.invalidate();
+    expensesCache.invalidate();
     return buildFullAppState(sess);
   },
 
@@ -3143,6 +3374,9 @@ export const firestoreApi = {
       handleFirestoreError(err, OperationType.CREATE, `hotels/${hotelId}/expenses/${expenseId}`);
     }
 
+    expensesCache.invalidate();
+    vouchersCache.invalidate();
+
     return {
       voucher: {
         id: voucherId,
@@ -3263,6 +3497,7 @@ export const firestoreApi = {
       handleFirestoreError(err, OperationType.CREATE, path);
     }
 
+    hrEntriesCache.invalidate();
     return buildFullAppState(sess);
   },
 
@@ -3299,6 +3534,7 @@ export const firestoreApi = {
       }
       handleFirestoreError(err, OperationType.DELETE, path);
     }
+    hrEntriesCache.invalidate();
     return buildFullAppState(sess);
   },
 
@@ -3835,115 +4071,6 @@ export const firestoreApi = {
     }
 
     return buildFullAppState(sess);
-  },
-
-  async bulkAddRoomsForFloor(payload: {
-    floor: string;
-    prefix?: string;
-    startNum: number;
-    endNum: number;
-    type: string;
-    beds: string;
-  }): Promise<{ state: AppStateResponse; addedCount: number; skippedCount: number }> {
-    const sess = requireAdminSession();
-    const hotelId = sess.hotelId;
-    const floor = cleanText(payload.floor, 20);
-    const prefix = cleanText(payload.prefix || '', 10).toUpperCase();
-    const startNum = Math.floor(Number(payload.startNum));
-    const endNum = Math.floor(Number(payload.endNum));
-    const type = String(payload.type || 'مفردة').trim() as RoomType;
-    const beds = normalizeBedsFormula(payload.beds, '1').slice(0, 20);
-
-    if (!Number.isFinite(startNum) || !Number.isFinite(endNum) || startNum < 0 || endNum < startNum) {
-      throw new Error('نطاق أرقام الغرف غير صالح.');
-    }
-    const count = endNum - startNum + 1;
-    if (count > 60) {
-      throw new Error('الحد الأقصى للإضافة الجماعية في المرة الواحدة هو 60 غرفة.');
-    }
-    if (!ROOM_TYPES.includes(type)) throw new Error('نوع الغرفة غير صالح.');
-
-    const existingRooms = await readRoomsDocs(hotelId);
-    const existingNums = new Set(existingRooms.map((r) => r.number.trim().toLowerCase()));
-    const numbersToAdd: string[] = [];
-    let skippedCount = 0;
-    for (let n = startNum; n <= endNum; n++) {
-      const numStr = cleanText(`${prefix}${n}`, 30).toUpperCase();
-      if (!numStr || existingNums.has(numStr.toLowerCase())) {
-        skippedCount++;
-        continue;
-      }
-      existingNums.add(numStr.toLowerCase());
-      numbersToAdd.push(numStr);
-    }
-
-    if (numbersToAdd.length === 0) {
-      return { state: await buildFullAppState(sess), addedCount: 0, skippedCount };
-    }
-
-    await runTransaction(db, async (tx) => {
-      const pubSnap = await tx.get(hotelPublicRef(hotelId));
-      if (!pubSnap.exists()) throw new Error('إعدادات الفندق غير موجودة.');
-      const freshPub = pubSnap.data() as HotelPublicDoc;
-      let cursor = Math.max(2, Number(freshPub.nextRowCounter || 2));
-      if (cursor + numbersToAdd.length - 1 > 5000) {
-        throw new Error('تم الوصول إلى الحد الأقصى لعدد الغرف (5000).');
-      }
-      for (const roomNum of numbersToAdd) {
-        const roomId = `room_${cursor}`;
-        const roomPayload: RoomDoc = {
-          id: roomId,
-          rowIndex: cursor,
-          number: roomNum,
-          type,
-          beds,
-          floor,
-          status: 'متاحة',
-          fromDate: '',
-          toDate: '',
-          guestName: '',
-          companyName: '',
-          phone: '',
-          nights: '',
-          guestsCount: '',
-          price: '',
-          discountPercent: '',
-          discountAmount: '',
-          totalAmount: '',
-          groupPersonPrice: '',
-          paidAmount: '',
-          remainingAmount: '',
-          notes: '',
-          paymentMethod: 'نقدي',
-          lastModifiedBy: '',
-          images: [],
-          hasBooking: false,
-          bookingStatus: '',
-          bookingFrom: '',
-          bookingTo: '',
-          bookingCustomer: '',
-          bookingPhone: '',
-          bookingPrice: '',
-          bookingBy: '',
-          bookingPayment: 'FIB',
-          bookingDeposit: '',
-          ownerUid: freshPub.ownerUid,
-        };
-        tx.set(hotelSubDocRef(hotelId, 'rooms', roomId), buildWritableRoomFields(roomPayload));
-        tx.set(hotelSubDocRef(hotelId, 'public_rooms', roomId), toPublicRoomPayload(roomPayload));
-        cursor++;
-      }
-      tx.update(hotelPublicRef(hotelId), {
-        nextRowCounter: cursor,
-        updatedAt: serverTimestamp(),
-      });
-    });
-
-    return {
-      state: await buildFullAppState(sess),
-      addedCount: numbersToAdd.length,
-      skippedCount,
-    };
   },
 
   async autoAssignMissingFloors(): Promise<{ state: AppStateResponse; updatedCount: number }> {
@@ -6132,6 +6259,197 @@ export const firestoreApi = {
     }
     return urlOrRef;
   },
+
+  async loadMoreArchive(): Promise<{ count: number; hasMore: boolean }> {
+    const sess = requireHotelSession();
+    const res = await readMoreArchiveDocs(sess.hotelId);
+    return { count: res.docs.length, hasMore: res.hasMore };
+  },
+
+  async loadMoreExpenses(): Promise<{ items: ExpenseRecord[]; hasMore: boolean }> {
+    const sess = requireAdminSession();
+    const hotelId = sess.hotelId;
+    const ownerUid = await resolveHotelOwnerUid(hotelId);
+    const cached = expensesCache.get(hotelId, ownerUid);
+    if (!cached) {
+      const docs = await readExpensesDocs(hotelId, true);
+      const next = expensesCache.get(hotelId, ownerUid);
+      return {
+        items: docs.map((x) => ({
+          id: x.id,
+          category: x.category,
+          amount: Number(x.amount || 0),
+          expenseDate: x.expenseDate,
+          note: x.note || '',
+          recordedBy: x.recordedBy || '',
+          voucherId: x.voucherId || '',
+        })),
+        hasMore: Boolean(next?.hasMore),
+      };
+    }
+    if (!cached.hasMore || !cached.lastDoc) {
+      return {
+        items: cached.items.map((x) => ({
+          id: x.id,
+          category: x.category,
+          amount: Number(x.amount || 0),
+          expenseDate: x.expenseDate,
+          note: x.note || '',
+          recordedBy: x.recordedBy || '',
+          voucherId: x.voucherId || '',
+        })),
+        hasMore: false,
+      };
+    }
+    const page = await fetchOrderedPage<ExpenseDoc>(
+      hotelColRef(hotelId, 'expenses'),
+      'expenses_expenseDate',
+      {
+        ownerUid,
+        orderField: 'expenseDate',
+        orderDirection: 'desc',
+        pageSize: DEFAULT_FINANCIAL_PAGE_SIZE,
+        cursor: cached.lastDoc,
+      }
+    );
+    expensesCache.append(hotelId, ownerUid, page.items, page.lastDoc, page.hasMore);
+    const updated = expensesCache.get(hotelId, ownerUid);
+    return {
+      items: (updated?.items || []).map((x) => ({
+        id: x.id,
+        category: x.category,
+        amount: Number(x.amount || 0),
+        expenseDate: x.expenseDate,
+        note: x.note || '',
+        recordedBy: x.recordedBy || '',
+        voucherId: x.voucherId || '',
+      })),
+      hasMore: page.hasMore,
+    };
+  },
+
+  async loadMoreHrEntries(): Promise<{ items: HrEntry[]; hasMore: boolean }> {
+    const sess = requireAdminSession();
+    const hotelId = sess.hotelId;
+    const ownerUid = await resolveHotelOwnerUid(hotelId);
+    const cached = hrEntriesCache.get(hotelId, ownerUid);
+    if (!cached || !cached.hasMore || !cached.lastDoc) {
+      const docs = cached?.items || (await readHrEntriesDocs(hotelId, true));
+      return {
+        items: docs.map((h) => ({
+          id: h.id,
+          employeeName: h.employeeName,
+          kind: h.kind,
+          amount: Number(h.amount || 0),
+          leaveDays: Number(h.leaveDays || 0),
+          fromDate: h.fromDate || '',
+          toDate: h.toDate || '',
+          entryDate: h.entryDate,
+          note: h.note || '',
+        })),
+        hasMore: false,
+      };
+    }
+    const page = await fetchOrderedPage<HrEntryDoc>(
+      hotelColRef(hotelId, 'hr_entries'),
+      'hr_entries_entryDate',
+      {
+        ownerUid,
+        orderField: 'entryDate',
+        orderDirection: 'desc',
+        pageSize: DEFAULT_FINANCIAL_PAGE_SIZE,
+        cursor: cached.lastDoc,
+      }
+    );
+    hrEntriesCache.append(hotelId, ownerUid, page.items, page.lastDoc, page.hasMore);
+    const updated = hrEntriesCache.get(hotelId, ownerUid);
+    return {
+      items: (updated?.items || []).map((h) => ({
+        id: h.id,
+        employeeName: h.employeeName,
+        kind: h.kind,
+        amount: Number(h.amount || 0),
+        leaveDays: Number(h.leaveDays || 0),
+        fromDate: h.fromDate || '',
+        toDate: h.toDate || '',
+        entryDate: h.entryDate,
+        note: h.note || '',
+      })),
+      hasMore: page.hasMore,
+    };
+  },
+
+  async loadMoreVouchers(): Promise<{ items: VoucherRecord[]; hasMore: boolean }> {
+    const sess = requireAdminSession();
+    const hotelId = sess.hotelId;
+    const ownerUid = await resolveHotelOwnerUid(hotelId);
+    const cached = vouchersCache.get(hotelId, ownerUid);
+    if (!cached || !cached.hasMore || !cached.lastDoc) {
+      const docs = cached?.items || (await readVouchersDocs(hotelId, true));
+      return {
+        items: docs.map((v) => ({
+          id: v.id,
+          voucherNumber: v.voucherNumber,
+          partyName: v.partyName,
+          category: v.category,
+          amount: Number(v.amount || 0),
+          voucherDate: v.voucherDate,
+          note: v.note || '',
+          recordedBy: v.recordedBy || '',
+          linkedExpenseId: v.linkedExpenseId || '',
+        })),
+        hasMore: false,
+      };
+    }
+    const page = await fetchOrderedPage<VoucherDoc>(
+      hotelColRef(hotelId, 'vouchers'),
+      'vouchers_voucherDate',
+      {
+        ownerUid,
+        orderField: 'voucherDate',
+        orderDirection: 'desc',
+        pageSize: DEFAULT_FINANCIAL_PAGE_SIZE,
+        cursor: cached.lastDoc,
+      }
+    );
+    vouchersCache.append(hotelId, ownerUid, page.items, page.lastDoc, page.hasMore);
+    const updated = vouchersCache.get(hotelId, ownerUid);
+    return {
+      items: (updated?.items || []).map((v) => ({
+        id: v.id,
+        voucherNumber: v.voucherNumber,
+        partyName: v.partyName,
+        category: v.category,
+        amount: Number(v.amount || 0),
+        voucherDate: v.voucherDate,
+        note: v.note || '',
+        recordedBy: v.recordedBy || '',
+        linkedExpenseId: v.linkedExpenseId || '',
+      })),
+      hasMore: page.hasMore,
+    };
+  },
+
+  getPaginationStatus(): {
+    archiveHasMore: boolean;
+    expensesHasMore: boolean;
+    hrEntriesHasMore: boolean;
+    vouchersHasMore: boolean;
+  } {
+    const hotelId = cachedHotelId;
+    const ownerUid = cachedOwnerUid;
+    return {
+      archiveHasMore: Boolean(
+        cachedArchiveState &&
+          cachedArchiveState.hotelId === hotelId &&
+          cachedArchiveState.ownerUid === ownerUid &&
+          cachedArchiveState.hasMore
+      ),
+      expensesHasMore: Boolean(expensesCache.get(hotelId, ownerUid)?.hasMore),
+      hrEntriesHasMore: Boolean(hrEntriesCache.get(hotelId, ownerUid)?.hasMore),
+      vouchersHasMore: Boolean(vouchersCache.get(hotelId, ownerUid)?.hasMore),
+    };
+  },
 };
 
 export { PAY_METHODS, ROOM_TYPES };
@@ -7034,6 +7352,7 @@ registerOfflineSyncHandlers({
   uploadMedia: uploadOfflineMediaRecord,
   onAfterSync: async (hotelId) => {
     invalidateArchiveCache();
+    invalidateFinancialCaches();
     if (activeSession && activeSession.hotelId === hotelId && offlineStateRefreshHandler) {
       const fresh = await buildFullAppState(activeSession);
       offlineStateRefreshHandler(fresh);

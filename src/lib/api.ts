@@ -12,6 +12,7 @@ import {
   setOfflineSyncStateRefreshHandler,
   switchDeveloperGoogleAccount,
   switchGoogleAccount,
+  tryRestoreSession,
 } from './firestoreHotel';
 
 export function setAuthToken(token: string) {
@@ -44,6 +45,7 @@ export const authHelpers = {
   switchDeveloperGoogleAccount,
   resetActiveHotelSelection,
   isCurrentUserAuthorizedStaff,
+  tryRestoreSession,
   signOutGoogleAccount: firestoreApi.signOutGoogleAccount,
 };
 
@@ -70,7 +72,6 @@ export const api = {
   deleteHrEntry: firestoreApi.deleteHrEntry,
   updateTaxPercent: firestoreApi.updateTaxPercent,
   addRoom: firestoreApi.addRoom,
-  bulkAddRoomsForFloor: firestoreApi.bulkAddRoomsForFloor,
   autoAssignMissingFloors: firestoreApi.autoAssignMissingFloors,
   updateRoom: firestoreApi.updateRoom,
   setRoomMaintenance: firestoreApi.setRoomMaintenance,
@@ -93,4 +94,9 @@ export const api = {
   getDevStatus: firestoreApi.getDevStatus,
   checkDeveloperAccess: firestoreApi.checkDeveloperAccess,
   setDeveloperExpiry: firestoreApi.setDeveloperExpiry,
+  loadMoreArchive: firestoreApi.loadMoreArchive,
+  loadMoreExpenses: firestoreApi.loadMoreExpenses,
+  loadMoreHrEntries: firestoreApi.loadMoreHrEntries,
+  loadMoreVouchers: firestoreApi.loadMoreVouchers,
+  getPaginationStatus: firestoreApi.getPaginationStatus,
 };
