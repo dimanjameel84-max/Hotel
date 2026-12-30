@@ -85,7 +85,7 @@ export const RoomDetailModal: React.FC<Props> = ({
   onOpenTransferGuest,
   onOpenTransferReservation,
 }) => {
-  const { t, tf, trStatus, trPayment, trError, lang } = useI18n();
+  const { t, tf, trStatus, trError, lang } = useI18n();
   const [docLang, setDocLang] = useState<AppLanguage>(lang);
   const [activeTab, setActiveTab] = useState<RoomDetailTab>('stay');
 
@@ -157,8 +157,18 @@ export const RoomDetailModal: React.FC<Props> = ({
     }
   }, [currentUser]);
 
+  const prevRoomKeyRef = useRef('');
+  const isDirtyRef = useRef(false);
+
   useEffect(() => {
-    if (!room) return;
+    if (!room) {
+      prevRoomKeyRef.current = '';
+      return;
+    }
+    const roomKey = `${room.id || ''}::${room.rowIndex}`;
+    const isSameOpenRoom = prevRoomKeyRef.current === roomKey;
+    if (isSameOpenRoom && isDirtyRef.current) return;
+    prevRoomKeyRef.current = roomKey;
     const defaults = getDefaultStayDates();
     const roomOccupied = String(room.status || 'متاحة').trim() === 'مشغولة';
     const roomHasBooking = Boolean(room.hasBooking);
@@ -344,6 +354,7 @@ export const RoomDetailModal: React.FC<Props> = ({
   );
 
   const isDirty = Boolean(baselineKey && currentSnapshotKey !== baselineKey) || pendingConvertReservation;
+  isDirtyRef.current = isDirty;
 
   const hasOpenSubModal =
     showReceiptModal ||
@@ -381,13 +392,20 @@ export const RoomDetailModal: React.FC<Props> = ({
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [room, hasOpenSubModal, showUnsavedModal, requestClose]);
 
-  if (!room) return null;
-
-  const uniqueGuestNames = Array.from(new Set(knownGuests.map((g) => g.name).filter(Boolean)));
-  const uniqueGuestPhones = Array.from(new Set(knownGuests.map((g) => g.phone).filter(Boolean)));
-  const companies = Array.from(
-    new Set(allRooms.map((r) => String(r.companyName || '').trim()).filter(Boolean))
+  const uniqueGuestNames = useMemo(
+    () => Array.from(new Set(knownGuests.map((g) => g.name).filter(Boolean))),
+    [knownGuests]
   );
+  const uniqueGuestPhones = useMemo(
+    () => Array.from(new Set(knownGuests.map((g) => g.phone).filter(Boolean))),
+    [knownGuests]
+  );
+  const companies = useMemo(
+    () => Array.from(new Set(allRooms.map((r) => String(r.companyName || '').trim()).filter(Boolean))),
+    [allRooms]
+  );
+
+  if (!room) return null;
 
   const statusTrim = String(room.status || 'متاحة').trim();
   const isOccupied = statusTrim === 'مشغولة';

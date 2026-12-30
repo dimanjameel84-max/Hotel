@@ -265,6 +265,7 @@ export default function App() {
   const [showGroupReport, setShowGroupReport] = useState(false);
   const [showArchivedGroups, setShowArchivedGroups] = useState(false);
   const [showDailyExpense, setShowDailyExpense] = useState(false);
+  const [archiveSyncRev, setArchiveSyncRev] = useState(0);
 
   // Guest Service Requests & Live Notifications
   const [serviceRequests, setServiceRequests] = useState<
@@ -435,6 +436,59 @@ export default function App() {
     }
   }, [loadBootstrap, showAlert]);
 
+  // Real-time multi-device sync for authenticated dashboard & admin views
+  useEffect(() => {
+    if (!currentUser || (view !== 'dashboard' && view !== 'admin')) return;
+    const unsub = api.subscribeHotelState({
+      includeAdminCollections: currentUser.role === 'ADMIN',
+      onState: (freshState, meta) => {
+        setAppState(freshState);
+        setSelectedRoom((prevRoom) =>
+          prevRoom
+            ? freshState.rooms.find(
+                (r) => r.rowIndex === prevRoom.rowIndex || r.number === prevRoom.number
+              ) || null
+            : null
+        );
+        if (meta.archiveChanged) {
+          setArchiveSyncRev((n) => n + 1);
+        }
+      },
+      onExpired: (msg) => {
+        const curLang = getSavedLanguage();
+        const curT = TRANSLATIONS[curLang];
+        setExpiredMessage(msg ? translateBackendMessage(msg, curLang) : curT.expiredDefaultMsg);
+        setView('expired');
+      },
+      onError: (err) => {
+        console.warn('Live hotel state sync error:', err);
+      },
+    });
+    return unsub;
+  }, [currentUser, view]);
+
+  // Real-time availability & hotel info sync for public landing view
+  useEffect(() => {
+    const activePublicHotelId = view === 'public' ? publicState?.hotelId || '' : '';
+    if (!activePublicHotelId) return;
+    const unsub = api.subscribePublicState({
+      hotelId: activePublicHotelId,
+      onState: (freshPub) => {
+        setPublicState(freshPub);
+      },
+      onExpired: (msg) => {
+        const curLang = getSavedLanguage();
+        const curT = TRANSLATIONS[curLang];
+        setExpiredMessage(msg ? translateBackendMessage(msg, curLang) : curT.expiredDefaultMsg);
+        setView('expired');
+      },
+      onError: (err) => {
+        console.warn('Live public state sync error:', err);
+      },
+    });
+    return unsub;
+  }, [view, publicState?.hotelId]);
+
   // Keep the browser URL synced with the active hotel's unique ?hotel= link
   useEffect(() => {
     const activeId = appState?.hotelId || publicState?.hotelId || '';
@@ -462,6 +516,17 @@ export default function App() {
 
   const printTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const printFallbackRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const activePrintCleanupRef = useRef<(() => void) | null>(null);
+  const toastTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (printTimerRef.current) clearTimeout(printTimerRef.current);
+      if (printFallbackRef.current) clearTimeout(printFallbackRef.current);
+      if (activePrintCleanupRef.current) activePrintCleanupRef.current();
+      if (toastTimerRef.current) clearTimeout(toastTimerRef.current);
+    };
+  }, []);
 
   const handleTriggerPrint = useCallback((payload: PrintPayload) => {
     const modeClass =
@@ -476,9 +541,13 @@ export default function App() {
             payload.kind === 'net_profit_report'
           ? 'printing-revenue-table'
           : '';
-    if (printTimerRef.current) clearTimeout(printTimerRef.current);
-    if (printFallbackRef.current) clearTimeout(printFallbackRef.current);
-    document.body.classList.remove('printing-hotel-status-a4', 'printing-revenue-table');
+    if (printTimerRef.current) {
+      clearTimeout(printTimerRef.current);
+      printTimerRef.current = null;
+    }
+    if (activePrintCleanupRef.current) {
+      activePrintCleanupRef.current();
+    }
     if (modeClass) document.body.classList.add(modeClass);
     setPrintPayload(payload);
     const cleanup = () => {
@@ -488,7 +557,11 @@ export default function App() {
       }
       document.body.classList.remove('printing-hotel-status-a4', 'printing-revenue-table');
       window.removeEventListener('afterprint', cleanup);
+      if (activePrintCleanupRef.current === cleanup) {
+        activePrintCleanupRef.current = null;
+      }
     };
+    activePrintCleanupRef.current = cleanup;
     window.addEventListener('afterprint', cleanup);
     printTimerRef.current = setTimeout(() => {
       printTimerRef.current = null;
@@ -746,26 +819,32 @@ export default function App() {
   const todayIso = getLocalTodayIso();
 
   const stats = useMemo(() => {
-    const total = rooms.length;
-    const occupied = rooms.filter((r) => String(r.status || '').trim() === 'مشغولة').length;
-    const cleaning = rooms.filter((r) => String(r.status || '').trim() === 'تحت التنظيف').length;
-    const maintenance = rooms.filter((r) => String(r.status || '').trim() === 'تحت الصيانة').length;
-    const available = rooms.filter((r) => String(r.status || 'متاحة').trim() === 'متاحة').length;
-    const reserved = rooms.filter((r) => r.hasBooking).length;
-    const dueRows = rooms
-      .map((r) => getRoomDueStatus(r, todayIso))
-      .filter((d): d is 'today' | 'overdue' => Boolean(d));
-    const dueCheckout = dueRows.length;
-    const overdueCount = dueRows.filter((d) => d === 'overdue').length;
-    const dueTodayCount = dueRows.filter((d) => d === 'today').length;
+    let available = 0;
+    let occupied = 0;
+    let reserved = 0;
+    let cleaning = 0;
+    let maintenance = 0;
+    let overdueCount = 0;
+    let dueTodayCount = 0;
+    for (const r of rooms) {
+      const st = String(r.status || 'متاحة').trim();
+      if (st === 'مشغولة') occupied++;
+      else if (st === 'تحت التنظيف') cleaning++;
+      else if (st === 'تحت الصيانة') maintenance++;
+      else if (st === 'متاحة') available++;
+      if (r.hasBooking) reserved++;
+      const due = getRoomDueStatus(r, todayIso);
+      if (due === 'overdue') overdueCount++;
+      else if (due === 'today') dueTodayCount++;
+    }
     return {
-      total,
+      total: rooms.length,
       available,
       occupied,
       reserved,
       cleaning,
       maintenance,
-      dueCheckout,
+      dueCheckout: overdueCount + dueTodayCount,
       overdueCount,
       dueTodayCount,
     };
@@ -978,6 +1057,9 @@ export default function App() {
     void syncServiceRoomNumbers(activeHotelId, allRoomNumbersKey.split('|'));
   }, [currentUser, activeHotelId, allRoomNumbersKey]);
 
+  const tfRef = useRef(tf);
+  tfRef.current = tf;
+
   // Subscribe to live guest service requests when staff is logged in
   useEffect(() => {
     if (!currentUser || !activeHotelId || (view !== 'dashboard' && view !== 'admin')) {
@@ -1010,7 +1092,11 @@ export default function App() {
           title: freshGuestReq.title,
           urgent: freshGuestReq.priority === 'urgent',
         });
-        window.setTimeout(() => setLiveServiceToast(null), 8000);
+        if (toastTimerRef.current) clearTimeout(toastTimerRef.current);
+        toastTimerRef.current = setTimeout(() => {
+          toastTimerRef.current = null;
+          setLiveServiceToast(null);
+        }, 8000);
         if (
           typeof window !== 'undefined' &&
           typeof Notification !== 'undefined' &&
@@ -1018,7 +1104,7 @@ export default function App() {
         ) {
           try {
             new Notification(
-              tf('gsNewReqToastTitle', { room: freshGuestReq.roomNumber }),
+              tfRef.current('gsNewReqToastTitle', { room: freshGuestReq.roomNumber }),
               {
                 body: freshGuestReq.details || freshGuestReq.title,
                 icon: '/pwa-192x192.png',
@@ -1032,22 +1118,26 @@ export default function App() {
       }
     });
     return unsub;
-  }, [currentUser, activeHotelId, view, tf]);
+  }, [currentUser, activeHotelId, view]);
 
-  const pendingServiceCount = useMemo(
-    () => serviceRequests.filter((r) => r.sender === 'guest' && r.status === 'pending').length,
-    [serviceRequests]
-  );
-
-  const openRequestsByRoom = useMemo(() => {
+  const { pendingServiceCount, openRequestsByRoom, totalOpenServiceRequests } = useMemo(() => {
+    let pending = 0;
+    let totalOpen = 0;
     const map: Record<string, number> = {};
-    serviceRequests.forEach((r) => {
-      if (r.sender === 'guest' && (r.status === 'pending' || r.status === 'in_progress')) {
+    for (const r of serviceRequests) {
+      if (r.sender !== 'guest') continue;
+      if (r.status === 'pending') pending++;
+      if (r.status === 'pending' || r.status === 'in_progress') {
         const key = r.roomNumber.trim().toUpperCase();
         map[key] = (map[key] || 0) + 1;
+        totalOpen++;
       }
-    });
-    return map;
+    }
+    return {
+      pendingServiceCount: pending,
+      openRequestsByRoom: map,
+      totalOpenServiceRequests: totalOpen,
+    };
   }, [serviceRequests]);
 
   return (
@@ -2151,9 +2241,22 @@ export default function App() {
                         : statusLabel;
 
                   const isFloorGrouped = groupByFloor && hasAnyFloorAssigned;
-                  const fmtDateNoYear = (iso?: string | null) =>
-                    formatDateWithWeekday(iso, lang).replace(/(\d{2}\/\d{2})\/\d{4}/, '$1') || '-';
+                  const fromDateFull = isOcc ? formatDateWithWeekday(rm.fromDate, lang) || '-' : '';
+                  const toDateFull = isOcc ? formatDateWithWeekday(rm.toDate, lang) || '-' : '';
+                  const bookingFromFull = isRes
+                    ? formatDateWithWeekday(rm.bookingFrom, lang) || '-'
+                    : '';
+                  const fromDateShort = fromDateFull.replace(/(\d{2}\/\d{2})\/\d{4}/, '$1');
+                  const toDateShort = toDateFull.replace(/(\d{2}\/\d{2})\/\d{4}/, '$1');
+                  const bookingFromShort = bookingFromFull.replace(/(\d{2}\/\d{2})\/\d{4}/, '$1');
                   const mobileRemainingLabel = t.dashRemainingPrefix.replace(/[:：]\s*$/, '');
+                  const roomTypeLabel = trType(rm.type);
+                  const isLongRoomType =
+                    rm.type === 'غرفة وصالة' ||
+                    rm.type === 'غرفتين وصالة' ||
+                    roomTypeLabel.length >= 9;
+                  const roomOpenRequests =
+                    openRequestsByRoom[rm.number.trim().toUpperCase()] || 0;
 
                   return (
                     <button
@@ -2168,39 +2271,87 @@ export default function App() {
                             <span className="hidden sm:inline">{t.publicRoomUnit} </span>
                             {rm.number}
                           </h5>
-                          <span className={`px-1.5 sm:px-2.5 py-0.5 rounded-lg text-[10px] sm:text-[11px] font-extrabold leading-tight max-w-full truncate shrink-0 ${badgeCls}`}>
-                            <span className="sm:hidden">{mobileStatusLabel}</span>
-                            <span className="hidden sm:inline">{statusLabel}</span>
+                          <span
+                            className={`inline-flex items-center gap-1 px-1.5 sm:px-2.5 py-0.5 rounded-lg text-[10px] sm:text-[11px] font-extrabold leading-tight max-w-full whitespace-nowrap shrink-0 ${badgeCls}`}
+                          >
+                            {isClean && (
+                              <Sparkles className="hidden sm:inline-block w-3 h-3 shrink-0" />
+                            )}
+                            {isMaint && (
+                              <Wrench className="hidden sm:inline-block w-3 h-3 shrink-0" />
+                            )}
+                            <span className="sm:hidden truncate">{mobileStatusLabel}</span>
+                            <span className="hidden sm:inline truncate">{statusLabel}</span>
                           </span>
                         </div>
 
                         <div>
-                        <div className="text-[11px] sm:text-xs font-semibold text-[var(--theme-text-muted)] mb-1.5 sm:mb-2 flex flex-wrap items-center gap-x-1 sm:gap-x-1.5 gap-y-0.5 leading-snug">
-                          <span className="inline-flex sm:hidden items-center gap-1">
-                            <span>{trType(rm.type)}</span>
-                            <span>•</span>
-                            <span className="inline-flex items-center gap-0.5 tabular-nums">
+                        <div
+                          className={`text-[11px] sm:text-xs font-semibold text-[var(--theme-text-muted)] mb-1.5 sm:mb-2 flex items-center gap-y-0.5 leading-snug ${
+                            isLongRoomType
+                              ? 'flex-nowrap sm:flex-wrap gap-x-[3px] sm:gap-x-1.5 min-w-0'
+                              : 'flex-wrap gap-x-1 sm:gap-x-1.5'
+                          }`}
+                        >
+                          <span
+                            className={`inline-flex sm:hidden items-center whitespace-nowrap ${
+                              isLongRoomType ? 'gap-[3px] min-w-0' : 'gap-1'
+                            }`}
+                          >
+                            <span
+                              className={
+                                isLongRoomType
+                                  ? 'text-[clamp(7.5px,2.35vw,10px)] tracking-[-0.025em] whitespace-nowrap'
+                                  : undefined
+                              }
+                            >
+                              {roomTypeLabel}
+                            </span>
+                            <span className={isLongRoomType ? 'text-[9px] opacity-65 shrink-0' : undefined}>
+                              •
+                            </span>
+                            <span className="inline-flex items-center gap-0.5 tabular-nums shrink-0">
                               <BedDouble className="w-3 h-3 shrink-0" />
                               {rm.beds}
                             </span>
                           </span>
-                          <span className="hidden sm:inline">
-                            {trType(rm.type)} • {tf('publicBedsCountLabel', { beds: rm.beds })}
+                          <span className="hidden sm:inline-flex items-center gap-1.5">
+                            <span>{roomTypeLabel}</span>
+                            <span>•</span>
+                            <span
+                              className="inline-flex items-center gap-1 tabular-nums"
+                              title={tf('publicBedsCountLabel', { beds: rm.beds })}
+                              aria-label={tf('publicBedsCountLabel', { beds: rm.beds })}
+                            >
+                              <BedDouble className="w-3.5 h-3.5 shrink-0" />
+                              <span>{rm.beds}</span>
+                            </span>
                           </span>
                           {cleanFloor && (
                             <>
                               {!isFloorGrouped && (
                                 <span
-                                  className="inline-flex sm:hidden items-center gap-0.5 text-[10px] font-bold text-[var(--theme-text-muted)] tabular-nums"
+                                  className={`inline-flex sm:hidden items-center gap-0.5 text-[10px] font-bold text-[var(--theme-text-muted)] tabular-nums shrink-0 ${
+                                    isLongRoomType ? 'whitespace-nowrap' : ''
+                                  }`}
                                   title={formatFloorLabel(cleanFloor, floorLabels)}
                                 >
-                                  <span className="opacity-60 me-0.5">•</span>
+                                  <span
+                                    className={`opacity-60 ${isLongRoomType ? 'text-[9px]' : 'me-0.5'}`}
+                                  >
+                                    •
+                                  </span>
                                   <Layers className="w-2.5 h-2.5 shrink-0 opacity-75" />
                                   <span>{cleanFloor}</span>
                                 </span>
                               )}
-                              <span className="hidden sm:inline-block px-1.5 py-0.5 rounded bg-black/5 dark:bg-white/10 text-[10px] font-bold text-[var(--theme-text-main)]">
-                                {formatFloorLabel(cleanFloor, floorLabels)}
+                              <span
+                                className="hidden sm:inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-black/5 dark:bg-white/10 text-[10px] font-bold text-[var(--theme-text-main)] tabular-nums"
+                                title={formatFloorLabel(cleanFloor, floorLabels)}
+                                aria-label={formatFloorLabel(cleanFloor, floorLabels)}
+                              >
+                                <Layers className="w-3 h-3 shrink-0 opacity-75" />
+                                <span>{cleanFloor}</span>
                               </span>
                             </>
                           )}
@@ -2220,15 +2371,15 @@ export default function App() {
                             )}
                             <div className="text-[10px] sm:text-xs leading-snug text-[var(--theme-text-muted)] tabular-nums">
                               <span className="sm:hidden">
-                                {fmtDateNoYear(rm.fromDate)}{' '}
+                                {fromDateShort}{' '}
                                 {isRtl ? '←' : '→'}{' '}
-                                {fmtDateNoYear(rm.toDate)} (
+                                {toDateShort} (
                                 {rm.nights || 0} {t.nightSingle})
                               </span>
                               <span className="hidden sm:inline">
-                                {formatDateWithWeekday(rm.fromDate, lang) || '-'}{' '}
+                                {fromDateFull}{' '}
                                 {isRtl ? '←' : '→'}{' '}
-                                {formatDateWithWeekday(rm.toDate, lang) || '-'} (
+                                {toDateFull} (
                                 {rm.nights || 0} {t.nightSingle})
                               </span>
                             </div>
@@ -2255,12 +2406,12 @@ export default function App() {
                                 </span>
                               </div>
                             )}
-                            {(openRequestsByRoom[rm.number.trim().toUpperCase()] || 0) > 0 && (
+                            {roomOpenRequests > 0 && (
                               <div className="inline-flex items-center gap-1 mt-1 px-1.5 sm:px-2 py-0.5 rounded-md bg-amber-500 text-slate-950 text-[10px] sm:text-[11px] font-extrabold tabular-nums max-w-full">
                                 <BellRing className="w-3 h-3 shrink-0" />
                                 <span className="truncate">
                                   {tf('gsRoomBadgeShort', {
-                                    count: openRequestsByRoom[rm.number.trim().toUpperCase()],
+                                    count: roomOpenRequests,
                                   })}
                                 </span>
                               </div>
@@ -2275,16 +2426,8 @@ export default function App() {
                         )}
 
                         {isClean && (
-                          <div className="hidden sm:flex text-xs text-sky-700 dark:text-sky-300 font-bold items-center gap-1.5 pt-1 leading-snug">
-                            <Sparkles className="w-3.5 h-3.5 shrink-0" />
-                            <span>{t.dashWaitingCleanHint}</span>
-                          </div>
-                        )}
-
-                        {isMaint && (
-                          <div className="hidden sm:flex text-xs text-slate-600 dark:text-slate-300 font-bold items-center gap-1.5 pt-1 leading-snug">
-                            <Wrench className="w-3.5 h-3.5 shrink-0" />
-                            <span>{t.dashMaintDisabledHint}</span>
+                          <div className="hidden sm:block text-[11px] text-sky-700 dark:text-sky-300 font-semibold pt-1 leading-snug">
+                            {t.dashWaitingCleanHint}
                           </div>
                         )}
 
@@ -2297,7 +2440,7 @@ export default function App() {
                                   <span className="truncate">{rm.bookingCustomer || '-'}</span>
                                 </span>
                                 <span className="tabular-nums opacity-90 ps-4">
-                                  {fmtDateNoYear(rm.bookingFrom)}
+                                  {bookingFromShort}
                                 </span>
                               </div>
                             </div>
@@ -2306,7 +2449,7 @@ export default function App() {
                                 <Bookmark className="w-3.5 h-3.5 shrink-0" />
                                 <span className="truncate">
                                   {t.dashBookingPill} {rm.bookingCustomer || '-'} (
-                                  {formatDateWithWeekday(rm.bookingFrom, lang) || '-'})
+                                  {bookingFromFull})
                                 </span>
                               </div>
                             </div>
@@ -2434,10 +2577,8 @@ export default function App() {
                 onGoToDashboard={() => setView('dashboard')}
                 onPrint={handleTriggerPrint}
                 showAlert={showAlert}
-                openServiceRequestsCount={Object.values(openRequestsByRoom).reduce(
-                  (sum, n) => sum + n,
-                  0
-                )}
+                openServiceRequestsCount={totalOpenServiceRequests}
+                syncRevision={archiveSyncRev}
               />
             </Suspense>
           )}
@@ -2598,6 +2739,7 @@ export default function App() {
             onClose={() => setShowArchivedGroups(false)}
             onPrint={handleTriggerPrint}
             showAlert={showAlert}
+            syncRevision={archiveSyncRev}
           />
           <DailyExpenseModal
             open={showDailyExpense}

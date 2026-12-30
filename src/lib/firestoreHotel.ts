@@ -5,6 +5,7 @@ import {
   getDoc,
   getDocs,
   limit,
+  onSnapshot,
   query,
   runTransaction,
   serverTimestamp,
@@ -13,6 +14,7 @@ import {
   where,
   writeBatch,
   type Timestamp,
+  type Unsubscribe,
 } from 'firebase/firestore';
 import type {
   AdminArchiveRecord,
@@ -63,6 +65,7 @@ import { isRemoteHttpUrl, tryUploadDataUrlToStorage } from './firebaseStorageMed
 import {
   CollectionTtlCache,
   fetchOrderedPage,
+  subscribeOrderedCollection,
   tsMillis,
   type PageCursor,
 } from './firestoreQueries';
@@ -92,6 +95,7 @@ import {
   shouldFallbackOffline,
 } from './offlineHotelHelpers';
 import {
+  applyPendingOpsToAppState,
   detectRoomMutationConflict,
   makeRoomConflictSnapshot,
   type OfflineMediaRecord,
@@ -1599,49 +1603,49 @@ export function setOfflineSyncStateRefreshHandler(cb: ((state: AppStateResponse)
   offlineStateRefreshHandler = cb;
 }
 
-async function buildFullAppState(
-  sess: HotelSession,
-  opts?: { includeAdminCollections?: boolean }
-): Promise<AppStateResponse> {
-  const hotelId = sess.hotelId;
-  void setOfflineSyncHotel(hotelId);
-  let pub: HotelPublicDoc | null = null;
-  let priv: HotelPrivateDoc | null = null;
-  try {
-    [pub, priv] = await Promise.all([
-      readHotelPublicDoc(hotelId),
-      readHotelPrivateDoc(hotelId),
-    ]);
-  } catch (err) {
-    if (shouldFallbackOffline(err)) {
-      await markServerUnreachable();
-      const projected = await loadProjectedAppState(hotelId);
-      if (projected) return projected;
-    }
-    throw err;
-  }
-
-  if (!pub || !pub.isSetup) {
-    if (isBrowserOffline()) {
-      const projected = await loadProjectedAppState(hotelId);
-      if (projected) return projected;
-    }
-    throw new Error('النظام غير مهيّأ بعد.');
-  }
+async function composeAppStateFromDocs(params: {
+  sess: HotelSession;
+  hotelId: string;
+  pub: HotelPublicDoc;
+  priv: HotelPrivateDoc;
+  empDocs: EmployeeDoc[];
+  roomDocs: RoomDoc[];
+  archiveDocs: ArchiveDoc[];
+  expenseDocs: ExpenseDoc[];
+  hrDocs: HrEntryDoc[];
+  voucherDocs: VoucherDoc[];
+  fromCache?: boolean;
+  syncLicenseIfNeeded?: boolean;
+}): Promise<AppStateResponse> {
+  const {
+    sess,
+    hotelId,
+    priv,
+    empDocs,
+    roomDocs,
+    archiveDocs,
+    expenseDocs,
+    hrDocs,
+    voucherDocs,
+    fromCache = false,
+    syncLicenseIfNeeded = true,
+  } = params;
+  const pub = params.pub;
 
   cachedHotelId = hotelId;
   cachedOwnerUid = pub.ownerUid;
-  cachedLicenseActive = priv?.licenseActive ?? !pub.isExpired;
-  cachedLicenseExpiryDate = priv?.licenseExpiryDate || '';
+  cachedLicenseActive = priv.licenseActive ?? !pub.isExpired;
+  cachedLicenseExpiryDate = priv.licenseExpiryDate || '';
 
-  // Check license validity before querying subcollections to avoid wasted reads on expired hotels
   const lic = checkLicenseEffective(pub, priv);
-  const syncedPub = await syncHotelPublicLicenseIfOwner(
-    hotelId,
-    auth.currentUser?.emailVerified ? auth.currentUser.uid : undefined,
-    pub,
-    lic
-  );
+  const syncedPub = syncLicenseIfNeeded
+    ? await syncHotelPublicLicenseIfOwner(
+        hotelId,
+        auth.currentUser?.emailVerified ? auth.currentUser.uid : undefined,
+        pub,
+        lic
+      )
+    : pub;
   const brand = await buildResolvedBrand(syncedPub, hotelId);
 
   if (lic.expired) {
@@ -1650,8 +1654,8 @@ async function buildFullAppState(
       hotelId,
       isExpired: true,
       isActivated: false,
-      licenseActive: priv?.licenseActive ?? false,
-      licenseExpiryDate: priv?.licenseExpiryDate || '',
+      licenseActive: priv.licenseActive ?? false,
+      licenseExpiryDate: priv.licenseExpiryDate || '',
       message: lic.message,
       ...brand,
       carouselTexts: [],
@@ -1663,16 +1667,6 @@ async function buildFullAppState(
   }
 
   const isAdmin = sess.role === 'ADMIN';
-  const loadAdminCols = isAdmin && opts?.includeAdminCollections !== false;
-  const [empDocs, roomDocs, archiveDocs, expenseDocs, hrDocs, voucherDocs] = await Promise.all([
-    readEmployeesDocs(hotelId),
-    readRoomsDocs(hotelId),
-    readArchiveDocs(hotelId),
-    loadAdminCols ? readExpensesDocs(hotelId) : Promise.resolve([] as ExpenseDoc[]),
-    loadAdminCols ? readHrEntriesDocs(hotelId) : Promise.resolve([] as HrEntryDoc[]),
-    loadAdminCols ? readVouchersDocs(hotelId) : Promise.resolve([] as VoucherDoc[]),
-  ]);
-
   const resolvedRooms: RoomData[] = await Promise.all(
     roomDocs.map(async (r) => {
       const imgs = await resolveMediaList(r.images || [], hotelId);
@@ -1723,8 +1717,8 @@ async function buildFullAppState(
     isSetup: true,
     hotelId,
     isActivated: lic.active,
-    licenseActive: priv?.licenseActive ?? lic.active,
-    licenseExpiryDate: priv?.licenseExpiryDate || '',
+    licenseActive: priv.licenseActive ?? lic.active,
+    licenseExpiryDate: priv.licenseExpiryDate || '',
     ...brand,
     carouselTexts: syncedPub.carouselTexts || [],
     employees: empDocs.map((e) => ({
@@ -1748,7 +1742,7 @@ async function buildFullAppState(
       : {}),
   };
 
-  if (!isBrowserOffline()) {
+  if (!isBrowserOffline() && !fromCache) {
     void cacheHotelAppState(hotelId, stateResult);
     void saveOfflineAuthCache(hotelId, {
       adminPasswordHash: priv.adminPasswordHash || '',
@@ -1763,14 +1757,114 @@ async function buildFullAppState(
     });
     void markServerReachable();
   }
-  const [projectedWithPending, pendingOps] = await Promise.all([
-    loadProjectedAppState(hotelId),
-    listOperations(hotelId),
+
+  // Always preserve any queued unsent local offline operations on top of the fresh snapshot
+  const pendingOps = await listOperations(hotelId).catch(() => []);
+  const hasUnsentOps = pendingOps.some((o) => o.status === 'pending' || o.status === 'syncing');
+  if (!hasUnsentOps) {
+    return stateResult;
+  }
+  return applyPendingOpsToAppState(stateResult, pendingOps);
+}
+
+async function buildFullAppState(
+  sess: HotelSession,
+  opts?: { includeAdminCollections?: boolean }
+): Promise<AppStateResponse> {
+  const hotelId = sess.hotelId;
+  void setOfflineSyncHotel(hotelId);
+  let pub: HotelPublicDoc | null = null;
+  let priv: HotelPrivateDoc | null = null;
+  try {
+    [pub, priv] = await Promise.all([
+      readHotelPublicDoc(hotelId),
+      readHotelPrivateDoc(hotelId),
+    ]);
+  } catch (err) {
+    if (shouldFallbackOffline(err)) {
+      await markServerUnreachable();
+      const projected = await loadProjectedAppState(hotelId);
+      if (projected) return projected;
+    }
+    throw err;
+  }
+
+  if (!pub || !pub.isSetup) {
+    if (isBrowserOffline()) {
+      const projected = await loadProjectedAppState(hotelId);
+      if (projected) return projected;
+    }
+    throw new Error('النظام غير مهيّأ بعد.');
+  }
+
+  cachedHotelId = hotelId;
+  cachedOwnerUid = pub.ownerUid;
+  cachedLicenseActive = priv?.licenseActive ?? !pub.isExpired;
+  cachedLicenseExpiryDate = priv?.licenseExpiryDate || '';
+
+  // Check license validity before querying subcollections to avoid wasted reads on expired hotels
+  const lic = checkLicenseEffective(pub, priv);
+  if (lic.expired) {
+    return composeAppStateFromDocs({
+      sess,
+      hotelId,
+      pub,
+      priv,
+      empDocs: [],
+      roomDocs: [],
+      archiveDocs: [],
+      expenseDocs: [],
+      hrDocs: [],
+      voucherDocs: [],
+    });
+  }
+
+  const isAdmin = sess.role === 'ADMIN';
+  const loadAdminCols =
+    isAdmin &&
+    opts?.includeAdminCollections !== false &&
+    Boolean(auth.currentUser?.emailVerified && auth.currentUser.uid === pub.ownerUid);
+  const [empDocs, roomDocs, archiveDocs, expenseDocs, hrDocs, voucherDocs] = await Promise.all([
+    readEmployeesDocs(hotelId),
+    readRoomsDocs(hotelId),
+    readArchiveDocs(hotelId),
+    loadAdminCols ? readExpensesDocs(hotelId) : Promise.resolve([] as ExpenseDoc[]),
+    loadAdminCols ? readHrEntriesDocs(hotelId) : Promise.resolve([] as HrEntryDoc[]),
+    loadAdminCols ? readVouchersDocs(hotelId) : Promise.resolve([] as VoucherDoc[]),
   ]);
-  return projectedWithPending &&
-    pendingOps.some((o) => o.status === 'pending' || o.status === 'syncing')
-    ? projectedWithPending
-    : stateResult;
+
+  return composeAppStateFromDocs({
+    sess,
+    hotelId,
+    pub,
+    priv,
+    empDocs,
+    roomDocs,
+    archiveDocs,
+    expenseDocs,
+    hrDocs,
+    voucherDocs,
+  });
+}
+
+function isNonRetryableListenerError(err: unknown): boolean {
+  const code = String((err as { code?: string })?.code || '').toLowerCase();
+  return code === 'permission-denied' || code === 'unauthenticated';
+}
+
+function mapAuditLogDocs(auditDocs: AuditLogDoc[]): AuditLogRecord[] {
+  return auditDocs.map((l) => ({
+    id: l.id,
+    action: l.action,
+    category: l.category,
+    actorName: l.actorName,
+    actorRole: l.actorRole,
+    actorUid: l.actorUid,
+    target: l.target,
+    details: l.details,
+    timestampDisplay: l.timestampDisplay,
+    source: 'audit_log',
+  }));
 }
 
 function toPublicRoomPayload(room: RoomDoc) {
@@ -6448,6 +6542,695 @@ export const firestoreApi = {
       expensesHasMore: Boolean(expensesCache.get(hotelId, ownerUid)?.hasMore),
       hrEntriesHasMore: Boolean(hrEntriesCache.get(hotelId, ownerUid)?.hasMore),
       vouchersHasMore: Boolean(vouchersCache.get(hotelId, ownerUid)?.hasMore),
+    };
+  },
+
+  subscribePublicState(opts: {
+    hotelId: string;
+    onState: (state: PublicStateResponse) => void;
+    onExpired?: (message: string) => void;
+    onError?: (err: unknown) => void;
+  }): Unsubscribe {
+    const hotelId = String(opts.hotelId || '').trim();
+    if (!isFirebaseConfigured || !hotelId) {
+      return () => undefined;
+    }
+
+    let disposed = false;
+    let buildSeq = 0;
+    let emitTimer: ReturnType<typeof setTimeout> | null = null;
+    let retryTimer: ReturnType<typeof setTimeout> | null = null;
+    let retryAttempt = 0;
+    let pubDoc: HotelPublicDoc | null = null;
+    let publicRoomDocs: Array<PublicRoomData & { rowIndex?: number }> = [];
+    let hasPub = false;
+    let hasRooms = false;
+    let unsubPub: Unsubscribe | null = null;
+    let unsubRooms: Unsubscribe | null = null;
+
+    const clearTimers = () => {
+      if (emitTimer) {
+        clearTimeout(emitTimer);
+        emitTimer = null;
+      }
+      if (retryTimer) {
+        clearTimeout(retryTimer);
+        retryTimer = null;
+      }
+    };
+
+    const emitNow = async (fromCache: boolean) => {
+      if (disposed || !pubDoc || !pubDoc.isSetup) return;
+      const seq = ++buildSeq;
+      try {
+        const lic = checkLicenseEffective(pubDoc, null);
+        const brand = await buildResolvedBrand(pubDoc, hotelId);
+        if (disposed || seq !== buildSeq) return;
+
+        if (lic.expired) {
+          opts.onExpired?.(
+            lic.message ||
+              'انتهت صلاحية تفعيل النظام. يرجى التواصل مع واتساب النظام (009647701608277) لتجديد الترخيص.'
+          );
+          opts.onState({
+            isSetup: true,
+            needsAuth: false,
+            hotelId,
+            isExpired: true,
+            isActivated: false,
+            message: lic.message,
+            ...brand,
+            carouselTexts: [],
+            carouselImages: [],
+            employees: [],
+            rooms: [],
+            appWebUrl: buildHotelWebUrl(hotelId),
+          });
+          return;
+        }
+
+        const sorted = [...publicRoomDocs].sort(
+          (a, b) => Number(a.rowIndex || 0) - Number(b.rowIndex || 0)
+        );
+        const rooms: PublicRoomData[] = await Promise.all(
+          sorted.map(async (r) => ({
+            id: r.id,
+            number: r.number,
+            type: r.type,
+            beds: r.beds,
+            floor: String(r.floor || '').trim().slice(0, 20),
+            status: 'متاحة' as const,
+            hasBooking: Boolean(r.hasBooking),
+            images: await resolveMediaList(r.images || [], hotelId),
+          }))
+        );
+        if (disposed || seq !== buildSeq) return;
+
+        const nextPub: PublicStateResponse = {
+          isSetup: true,
+          needsAuth: false,
+          hotelId,
+          isActivated: lic.active,
+          ...brand,
+          carouselTexts: pubDoc.carouselTexts || [],
+          employees: (pubDoc.employeeNames || []).map((name) => ({ name })),
+          rooms,
+          appWebUrl: buildHotelWebUrl(hotelId),
+        };
+        if (!isBrowserOffline() && !fromCache) {
+          void cacheHotelPublicState(hotelId, nextPub);
+        }
+        opts.onState(nextPub);
+      } catch (err) {
+        if (!disposed) opts.onError?.(err);
+      }
+    };
+
+    const scheduleEmit = (fromCache: boolean) => {
+      if (disposed || !hasPub || !hasRooms) return;
+      if (emitTimer) clearTimeout(emitTimer);
+      emitTimer = setTimeout(() => {
+        emitTimer = null;
+        void emitNow(fromCache);
+      }, 120);
+    };
+
+    const detachAll = () => {
+      if (unsubPub) {
+        unsubPub();
+        unsubPub = null;
+      }
+      if (unsubRooms) {
+        unsubRooms();
+        unsubRooms = null;
+      }
+    };
+
+    const scheduleRetry = (err: unknown) => {
+      opts.onError?.(err);
+      if (disposed || isNonRetryableListenerError(err) || retryTimer) return;
+      const delay = Math.min(30000, 2000 * Math.pow(2, retryAttempt));
+      retryAttempt = Math.min(retryAttempt + 1, 4);
+      retryTimer = setTimeout(() => {
+        retryTimer = null;
+        attachAll();
+      }, delay);
+    };
+
+    const attachAll = () => {
+      if (disposed) return;
+      detachAll();
+      unsubPub = onSnapshot(
+        hotelPublicRef(hotelId),
+        (snap) => {
+          if (disposed) return;
+          retryAttempt = 0;
+          hasPub = true;
+          if (!snap.exists()) {
+            pubDoc = null;
+            return;
+          }
+          pubDoc = snap.data() as HotelPublicDoc;
+          if (pubDoc.isSetup && pubDoc.ownerUid) {
+            cachedHotelId = hotelId;
+            cachedOwnerUid = pubDoc.ownerUid;
+          }
+          if (checkLicenseEffective(pubDoc, null).expired) {
+            void emitNow(snap.metadata.fromCache);
+            return;
+          }
+          scheduleEmit(snap.metadata.fromCache);
+        },
+        (err) => {
+          if (!disposed) scheduleRetry(err);
+        }
+      );
+
+      unsubRooms = onSnapshot(
+        query(
+          hotelColRef(hotelId, 'public_rooms'),
+          where('isAvailable', '==', true),
+          limit(200)
+        ),
+        (snap) => {
+          if (disposed) return;
+          retryAttempt = 0;
+          hasRooms = true;
+          publicRoomDocs = snap.docs.map(
+            (d) => d.data() as PublicRoomData & { rowIndex?: number }
+          );
+          scheduleEmit(snap.metadata.fromCache);
+        },
+        (err) => {
+          if (!disposed) scheduleRetry(err);
+        }
+      );
+    };
+
+    const handleResume = () => {
+      if (disposed) return;
+      if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
+      if (!unsubPub || !unsubRooms) {
+        retryAttempt = 0;
+        attachAll();
+      }
+    };
+
+    attachAll();
+    if (typeof window !== 'undefined') {
+      window.addEventListener('online', handleResume);
+    }
+    if (typeof document !== 'undefined') {
+      document.addEventListener('visibilitychange', handleResume);
+    }
+
+    return () => {
+      disposed = true;
+      clearTimers();
+      detachAll();
+      if (typeof window !== 'undefined') {
+        window.removeEventListener('online', handleResume);
+      }
+      if (typeof document !== 'undefined') {
+        document.removeEventListener('visibilitychange', handleResume);
+      }
+    };
+  },
+
+  subscribeHotelState(opts: {
+    includeAdminCollections?: boolean;
+    onState: (state: AppStateResponse, meta: { archiveChanged: boolean }) => void;
+    onExpired?: (message: string) => void;
+    onError?: (err: unknown) => void;
+  }): Unsubscribe {
+    if (!isFirebaseConfigured) return () => undefined;
+    const sess = activeSession;
+    if (!sess) return () => undefined;
+
+    const hotelId = sess.hotelId;
+    const isAdmin = sess.role === 'ADMIN';
+    const wantAdminCols = isAdmin && opts.includeAdminCollections !== false;
+
+    let disposed = false;
+    let buildSeq = 0;
+    let emitTimer: ReturnType<typeof setTimeout> | null = null;
+    let retryTimer: ReturnType<typeof setTimeout> | null = null;
+    let retryAttempt = 0;
+    let archiveDirty = false;
+    let ownerUid = cachedHotelId === hotelId ? cachedOwnerUid : '';
+    let subsAttachedForOwner = '';
+
+    let pubDoc: HotelPublicDoc | null = null;
+    let privDoc: HotelPrivateDoc | null = null;
+    let empDocs: EmployeeDoc[] = [];
+    let roomDocs: RoomDoc[] = [];
+    let archiveDocs: ArchiveDoc[] = [];
+    let expenseDocs: ExpenseDoc[] = [];
+    let hrDocs: HrEntryDoc[] = [];
+    let voucherDocs: VoucherDoc[] = [];
+
+    const ready = {
+      pub: false,
+      priv: false,
+      emp: false,
+      rooms: false,
+      archive: false,
+      expenses: false,
+      hr: false,
+      vouchers: false,
+    };
+
+    const unsubs: Record<string, Unsubscribe | null> = {
+      pub: null,
+      priv: null,
+      emp: null,
+      rooms: null,
+      archive: null,
+      expenses: null,
+      hr: null,
+      vouchers: null,
+    };
+
+    const clearTimers = () => {
+      if (emitTimer) {
+        clearTimeout(emitTimer);
+        emitTimer = null;
+      }
+      if (retryTimer) {
+        clearTimeout(retryTimer);
+        retryTimer = null;
+      }
+    };
+
+    const detachKey = (key: string) => {
+      const fn = unsubs[key];
+      if (fn) {
+        fn();
+        unsubs[key] = null;
+      }
+    };
+
+    const detachCollectionSubs = () => {
+      detachKey('emp');
+      detachKey('rooms');
+      detachKey('archive');
+      detachKey('expenses');
+      detachKey('hr');
+      detachKey('vouchers');
+      subsAttachedForOwner = '';
+    };
+
+    const detachAll = () => {
+      detachKey('pub');
+      detachKey('priv');
+      detachCollectionSubs();
+    };
+
+    const canLoadAdminCols = (resolvedOwner: string) =>
+      wantAdminCols &&
+      Boolean(auth.currentUser?.emailVerified && auth.currentUser.uid === resolvedOwner);
+
+    const hasRequiredReady = () => {
+      if (!ready.pub || !ready.priv || !ready.rooms || !ready.emp || !ready.archive) return false;
+      if (canLoadAdminCols(ownerUid)) {
+        return ready.expenses && ready.hr && ready.vouchers;
+      }
+      return true;
+    };
+
+    const emitNow = async (fromCache: boolean) => {
+      if (disposed || !pubDoc || !privDoc || !pubDoc.isSetup) return;
+      const seq = ++buildSeq;
+      const emitArchiveChanged = archiveDirty;
+      archiveDirty = false;
+      try {
+        const nextState = await composeAppStateFromDocs({
+          sess,
+          hotelId,
+          pub: pubDoc,
+          priv: privDoc,
+          empDocs,
+          roomDocs,
+          archiveDocs,
+          expenseDocs,
+          hrDocs,
+          voucherDocs,
+          fromCache,
+          syncLicenseIfNeeded: false,
+        });
+        if (disposed || seq !== buildSeq) return;
+        if (nextState.isExpired) {
+          opts.onExpired?.(
+            nextState.message ||
+              'انتهت صلاحية تفعيل النظام. يرجى التواصل مع واتساب النظام (009647701608277) لتجديد الترخيص.'
+          );
+        }
+        opts.onState(nextState, { archiveChanged: emitArchiveChanged });
+      } catch (err) {
+        if (!disposed) opts.onError?.(err);
+      }
+    };
+
+    const scheduleEmit = (fromCache: boolean, immediate = false) => {
+      if (disposed || !pubDoc || !privDoc) return;
+      const lic = checkLicenseEffective(pubDoc, privDoc);
+      if (lic.expired) {
+        if (emitTimer) {
+          clearTimeout(emitTimer);
+          emitTimer = null;
+        }
+        void emitNow(fromCache);
+        return;
+      }
+      if (!hasRequiredReady()) return;
+      if (emitTimer) clearTimeout(emitTimer);
+      emitTimer = setTimeout(
+        () => {
+          emitTimer = null;
+          void emitNow(fromCache);
+        },
+        immediate ? 0 : 120
+      );
+    };
+
+    const handleSubError = (key: string, err: unknown) => {
+      if (disposed) return;
+      detachKey(key);
+      opts.onError?.(err);
+      if (isNonRetryableListenerError(err)) {
+        // Mark optional/admin subcollection ready so core dashboard stays live
+        if (key === 'expenses' || key === 'hr' || key === 'vouchers') {
+          ready[key] = true;
+          scheduleEmit(false);
+        }
+        return;
+      }
+      if (retryTimer) return;
+      const delay = Math.min(30000, 2000 * Math.pow(2, retryAttempt));
+      retryAttempt = Math.min(retryAttempt + 1, 4);
+      retryTimer = setTimeout(() => {
+        retryTimer = null;
+        attachConfigListeners();
+        if (ownerUid) attachCollectionListeners(ownerUid);
+      }, delay);
+    };
+
+    const attachCollectionListeners = (resolvedOwner: string) => {
+      if (disposed || !resolvedOwner) return;
+      if (subsAttachedForOwner === resolvedOwner) {
+        // Re-attach only dropped listeners after reconnect
+      } else {
+        detachCollectionSubs();
+        subsAttachedForOwner = resolvedOwner;
+      }
+
+      if (!unsubs.emp) {
+        unsubs.emp = onSnapshot(
+          query(
+            hotelColRef(hotelId, 'employees'),
+            where('ownerUid', '==', resolvedOwner),
+            limit(100)
+          ),
+          (snap) => {
+            if (disposed) return;
+            retryAttempt = 0;
+            empDocs = snap.docs.map((d) => d.data() as EmployeeDoc);
+            ready.emp = true;
+            scheduleEmit(snap.metadata.fromCache);
+          },
+          (err) => handleSubError('emp', err)
+        );
+      }
+
+      if (!unsubs.rooms) {
+        unsubs.rooms = subscribeOrderedCollection<RoomDoc>(
+          hotelColRef(hotelId, 'rooms'),
+          'rooms_rowIndex',
+          {
+            ownerUid: resolvedOwner,
+            orderField: 'rowIndex',
+            orderDirection: 'asc',
+            pageSize: 300,
+            sortFallback: (a, b) => Number(a.rowIndex || 0) - Number(b.rowIndex || 0),
+            onData: (items, _lastDoc, _hasMore, fromCache) => {
+              if (disposed) return;
+              retryAttempt = 0;
+              roomDocs = items;
+              ready.rooms = true;
+              scheduleEmit(fromCache);
+            },
+            onError: (err) => handleSubError('rooms', err),
+          }
+        );
+      }
+
+      if (!unsubs.archive) {
+        unsubs.archive = subscribeOrderedCollection<ArchiveDoc>(
+          hotelColRef(hotelId, 'archive'),
+          'archive_createdAt',
+          {
+            ownerUid: resolvedOwner,
+            orderField: 'createdAt',
+            orderDirection: 'desc',
+            pageSize: DEFAULT_ARCHIVE_PAGE_SIZE,
+            sortFallback: (a, b) => {
+              const diff = tsMillis(b.createdAt) - tsMillis(a.createdAt);
+              if (diff !== 0) return diff;
+              return String(b.checkoutDay || '').localeCompare(String(a.checkoutDay || ''));
+            },
+            onData: (items, lastDoc, hasMore, fromCache) => {
+              if (disposed) return;
+              retryAttempt = 0;
+              archiveDocs = items;
+              cachedArchiveState = {
+                hotelId,
+                ownerUid: resolvedOwner,
+                fetchedAt: Date.now(),
+                docs: items,
+                lastDoc,
+                hasMore,
+              };
+              if (!fromCache && !isBrowserOffline()) {
+                void saveArchiveSnapshot(hotelId, items);
+              }
+              if (ready.archive) archiveDirty = true;
+              ready.archive = true;
+              scheduleEmit(fromCache);
+            },
+            onError: (err) => handleSubError('archive', err),
+          }
+        );
+      }
+
+      if (canLoadAdminCols(resolvedOwner)) {
+        if (!unsubs.expenses) {
+          unsubs.expenses = subscribeOrderedCollection<ExpenseDoc>(
+            hotelColRef(hotelId, 'expenses'),
+            'expenses_expenseDate',
+            {
+              ownerUid: resolvedOwner,
+              orderField: 'expenseDate',
+              orderDirection: 'desc',
+              pageSize: DEFAULT_FINANCIAL_PAGE_SIZE,
+              sortFallback: (a, b) =>
+                String(b.expenseDate || '').localeCompare(String(a.expenseDate || '')),
+              onData: (items, lastDoc, hasMore, fromCache) => {
+                if (disposed) return;
+                retryAttempt = 0;
+                expenseDocs = items;
+                expensesCache.set(hotelId, resolvedOwner, items, lastDoc, hasMore);
+                if (ready.expenses) archiveDirty = true;
+                ready.expenses = true;
+                scheduleEmit(fromCache);
+              },
+              onError: (err) => handleSubError('expenses', err),
+            }
+          );
+        }
+
+        if (!unsubs.hr) {
+          unsubs.hr = subscribeOrderedCollection<HrEntryDoc>(
+            hotelColRef(hotelId, 'hr_entries'),
+            'hr_entries_entryDate',
+            {
+              ownerUid: resolvedOwner,
+              orderField: 'entryDate',
+              orderDirection: 'desc',
+              pageSize: DEFAULT_FINANCIAL_PAGE_SIZE,
+              sortFallback: (a, b) =>
+                String(b.entryDate || '').localeCompare(String(a.entryDate || '')),
+              onData: (items, lastDoc, hasMore, fromCache) => {
+                if (disposed) return;
+                retryAttempt = 0;
+                hrDocs = items;
+                hrEntriesCache.set(hotelId, resolvedOwner, items, lastDoc, hasMore);
+                ready.hr = true;
+                scheduleEmit(fromCache);
+              },
+              onError: (err) => handleSubError('hr', err),
+            }
+          );
+        }
+
+        if (!unsubs.vouchers) {
+          unsubs.vouchers = subscribeOrderedCollection<VoucherDoc>(
+            hotelColRef(hotelId, 'vouchers'),
+            'vouchers_voucherDate',
+            {
+              ownerUid: resolvedOwner,
+              orderField: 'voucherDate',
+              orderDirection: 'desc',
+              pageSize: DEFAULT_FINANCIAL_PAGE_SIZE,
+              sortFallback: (a, b) => {
+                const dateDiff = String(b.voucherDate || '').localeCompare(String(a.voucherDate || ''));
+                if (dateDiff !== 0) return dateDiff;
+                return String(b.voucherNumber || '').localeCompare(String(a.voucherNumber || ''));
+              },
+              onData: (items, lastDoc, hasMore, fromCache) => {
+                if (disposed) return;
+                retryAttempt = 0;
+                voucherDocs = items;
+                vouchersCache.set(hotelId, resolvedOwner, items, lastDoc, hasMore);
+                ready.vouchers = true;
+                scheduleEmit(fromCache);
+              },
+              onError: (err) => handleSubError('vouchers', err),
+            }
+          );
+        }
+      } else {
+        ready.expenses = true;
+        ready.hr = true;
+        ready.vouchers = true;
+      }
+    };
+
+    const attachConfigListeners = () => {
+      if (disposed) return;
+      if (!unsubs.pub) {
+        unsubs.pub = onSnapshot(
+          hotelPublicRef(hotelId),
+          (snap) => {
+            if (disposed) return;
+            retryAttempt = 0;
+            ready.pub = true;
+            if (!snap.exists()) {
+              pubDoc = null;
+              return;
+            }
+            pubDoc = snap.data() as HotelPublicDoc;
+            if (pubDoc.isSetup && pubDoc.ownerUid) {
+              ownerUid = pubDoc.ownerUid;
+              cachedHotelId = hotelId;
+              cachedOwnerUid = pubDoc.ownerUid;
+              attachCollectionListeners(ownerUid);
+            }
+            scheduleEmit(snap.metadata.fromCache);
+          },
+          (err) => handleSubError('pub', err)
+        );
+      }
+
+      if (!unsubs.priv) {
+        unsubs.priv = onSnapshot(
+          hotelPrivateRef(hotelId),
+          (snap) => {
+            if (disposed) return;
+            retryAttempt = 0;
+            ready.priv = true;
+            if (!snap.exists()) {
+              privDoc = null;
+              return;
+            }
+            privDoc = snap.data() as HotelPrivateDoc;
+            cachedLicenseActive = privDoc.licenseActive ?? true;
+            cachedLicenseExpiryDate = privDoc.licenseExpiryDate || '';
+            scheduleEmit(snap.metadata.fromCache);
+          },
+          (err) => handleSubError('priv', err)
+        );
+      }
+    };
+
+    const handleResume = () => {
+      if (disposed) return;
+      if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
+      retryAttempt = 0;
+      attachConfigListeners();
+      if (ownerUid) attachCollectionListeners(ownerUid);
+    };
+
+    attachConfigListeners();
+    if (ownerUid) {
+      attachCollectionListeners(ownerUid);
+    }
+
+    if (typeof window !== 'undefined') {
+      window.addEventListener('online', handleResume);
+    }
+    if (typeof document !== 'undefined') {
+      document.addEventListener('visibilitychange', handleResume);
+    }
+
+    return () => {
+      disposed = true;
+      clearTimers();
+      detachAll();
+      if (typeof window !== 'undefined') {
+        window.removeEventListener('online', handleResume);
+      }
+      if (typeof document !== 'undefined') {
+        document.removeEventListener('visibilitychange', handleResume);
+      }
+    };
+  },
+
+  subscribeAuditLogs(opts: {
+    onLogs: (logs: AuditLogRecord[]) => void;
+    onError?: (err: unknown) => void;
+  }): Unsubscribe {
+    if (!isFirebaseConfigured) return () => undefined;
+    const sess = activeSession;
+    if (!sess || sess.role !== 'ADMIN') return () => undefined;
+
+    const hotelId = sess.hotelId;
+    let disposed = false;
+    let unsub: Unsubscribe | null = null;
+
+    void resolveHotelOwnerUid(hotelId)
+      .then((ownerUid) => {
+        if (disposed) return;
+        if (!auth.currentUser?.emailVerified || auth.currentUser.uid !== ownerUid) return;
+        unsub = subscribeOrderedCollection<AuditLogDoc>(
+          hotelColRef(hotelId, 'audit_logs'),
+          'audit_logs_createdAt',
+          {
+            ownerUid,
+            orderField: 'createdAt',
+            orderDirection: 'desc',
+            pageSize: DEFAULT_AUDIT_PAGE_SIZE,
+            sortFallback: (a, b) => tsMillis(b.createdAt) - tsMillis(a.createdAt),
+            onData: (items, lastDoc, hasMore) => {
+              if (disposed) return;
+              auditLogsCache.set(hotelId, ownerUid, items, lastDoc, hasMore);
+              opts.onLogs(mapAuditLogDocs(items));
+            },
+            onError: (err) => {
+              if (!disposed) opts.onError?.(err);
+            },
+          }
+        );
+      })
+      .catch((err) => {
+        if (!disposed) opts.onError?.(err);
+      });
+
+    return () => {
+      disposed = true;
+      if (unsub) {
+        unsub();
+        unsub = null;
+      }
     };
   },
 };

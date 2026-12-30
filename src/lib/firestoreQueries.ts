@@ -2,6 +2,7 @@ import {
   documentId,
   getDocs,
   limit,
+  onSnapshot,
   orderBy,
   query,
   startAfter,
@@ -10,6 +11,7 @@ import {
   type DocumentData,
   type QueryConstraint,
   type QueryDocumentSnapshot,
+  type Unsubscribe,
 } from 'firebase/firestore';
 
 export type PageCursor = QueryDocumentSnapshot<DocumentData> | null;
@@ -102,6 +104,109 @@ export async function fetchOrderedPage<T>(
     lastDoc: null,
     hasMore: false,
     usedFallbackOrder: true,
+  };
+}
+
+export interface OrderedSubscriptionOptions<T> {
+  ownerUid: string;
+  orderField: string;
+  orderDirection?: 'asc' | 'desc';
+  pageSize: number;
+  extraFilters?: QueryConstraint[];
+  sortFallback?: (a: DocumentData, b: DocumentData) => number;
+  onData: (items: T[], lastDoc: PageCursor, hasMore: boolean, fromCache: boolean) => void;
+  onError?: (err: unknown) => void;
+}
+
+/**
+ * Attaches an owner-scoped, ordered real-time Firestore listener.
+ * Automatically falls back to an unordered owner-scoped listener sorted in
+ * memory when the composite index has not been created yet.
+ */
+export function subscribeOrderedCollection<T>(
+  colRef: CollectionReference<DocumentData>,
+  indexKey: string,
+  opts: OrderedSubscriptionOptions<T>
+): Unsubscribe {
+  const dir = opts.orderDirection || 'desc';
+  const fetchLimit = Math.max(1, Math.min(opts.pageSize, 1000)) + 1;
+  const filters = opts.extraFilters || [];
+
+  let disposed = false;
+  let activeUnsub: Unsubscribe | null = null;
+
+  const attachFallback = () => {
+    if (disposed) return;
+    if (activeUnsub) {
+      activeUnsub();
+      activeUnsub = null;
+    }
+    const fallbackConstraints: QueryConstraint[] = [
+      where('ownerUid', '==', opts.ownerUid),
+      ...filters,
+      limit(Math.max(opts.pageSize, 500)),
+    ];
+    activeUnsub = onSnapshot(
+      query(colRef, ...fallbackConstraints),
+      (snap) => {
+        if (disposed) return;
+        const rawDocs = snap.docs.map((d) => d.data());
+        if (opts.sortFallback) {
+          rawDocs.sort(opts.sortFallback);
+        }
+        opts.onData(rawDocs.slice(0, opts.pageSize) as T[], null, false, snap.metadata.fromCache);
+      },
+      (err) => {
+        if (disposed) return;
+        opts.onError?.(err);
+      }
+    );
+  };
+
+  if (missingIndexCache.has(indexKey)) {
+    attachFallback();
+  } else {
+    const constraints: QueryConstraint[] = [
+      where('ownerUid', '==', opts.ownerUid),
+      ...filters,
+      orderBy(opts.orderField, dir),
+      orderBy(documentId(), dir),
+      limit(fetchLimit),
+    ];
+    activeUnsub = onSnapshot(
+      query(colRef, ...constraints),
+      (snap) => {
+        if (disposed) return;
+        const hasMore = snap.docs.length > opts.pageSize;
+        const pageDocs = hasMore ? snap.docs.slice(0, opts.pageSize) : snap.docs;
+        opts.onData(
+          pageDocs.map((d) => d.data() as T),
+          pageDocs.length > 0 ? pageDocs[pageDocs.length - 1] : null,
+          hasMore,
+          snap.metadata.fromCache
+        );
+      },
+      (err) => {
+        if (disposed) return;
+        if (isMissingIndexError(err)) {
+          missingIndexCache.add(indexKey);
+          console.warn(
+            `[Firestore Index] Missing composite index for "${indexKey}" (ownerUid + ${opts.orderField} ${dir} + __name__). Switching live listener to fallback order.`
+          );
+          attachFallback();
+          return;
+        }
+        opts.onError?.(err);
+      }
+    );
+  }
+
+  return () => {
+    disposed = true;
+    if (activeUnsub) {
+      activeUnsub();
+      activeUnsub = null;
+    }
   };
 }
 

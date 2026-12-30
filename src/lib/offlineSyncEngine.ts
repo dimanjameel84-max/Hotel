@@ -126,10 +126,15 @@ function emit(): void {
   }
 }
 
+let onOnlineHandler: (() => void) | null = null;
+let onOfflineHandler: (() => void) | null = null;
+let onVisibilityHandler: (() => void) | null = null;
+
 function markJustSynced(): void {
   justSynced = true;
   if (justSyncedTimer) clearTimeout(justSyncedTimer);
   justSyncedTimer = setTimeout(() => {
+    justSyncedTimer = null;
     justSynced = false;
     emit();
   }, 5000);
@@ -138,6 +143,7 @@ function markJustSynced(): void {
 function scheduleRetry(delayMs: number): void {
   if (retryTimer) clearTimeout(retryTimer);
   retryTimer = setTimeout(() => {
+    retryTimer = null;
     void triggerSync('retry');
   }, Math.max(1500, delayMs));
 }
@@ -148,10 +154,6 @@ export function subscribeOfflineSync(listener: (state: OfflineSyncSnapshot) => v
   return () => {
     listeners.delete(listener);
   };
-}
-
-export function getOfflineSyncState(): OfflineSyncSnapshot {
-  return getCurrentSnapshot();
 }
 
 export function registerOfflineSyncHandlers(handlers: {
@@ -169,10 +171,12 @@ export async function setOfflineSyncHotel(hotelId: string): Promise<void> {
   await refreshOperations();
 }
 
-export async function refreshOperations(): Promise<OfflineOperation[]> {
+export async function refreshOperations(options?: { skipMedia?: boolean }): Promise<OfflineOperation[]> {
   operations = activeHotelId ? await listOperations(activeHotelId) : await listOperations();
-  const media = activeHotelId ? await listUnsyncedMedia(activeHotelId) : [];
-  unsyncedMediaCount = media.length;
+  if (!options?.skipMedia) {
+    const media = activeHotelId ? await listUnsyncedMedia(activeHotelId) : [];
+    unsyncedMediaCount = media.length;
+  }
   emit();
   return operations;
 }
@@ -185,27 +189,33 @@ export async function initOfflineSyncEngine(): Promise<void> {
   await refreshOperations();
 
   if (typeof window !== 'undefined') {
-    window.addEventListener('online', () => {
+    onOnlineHandler = () => {
       isOnline = true;
       emit();
       void triggerSync('browser-online');
-    });
-    window.addEventListener('offline', () => {
+    };
+    onOfflineHandler = () => {
       isOnline = false;
       serverReachable = false;
-      if (retryTimer) clearTimeout(retryTimer);
+      if (retryTimer) {
+        clearTimeout(retryTimer);
+        retryTimer = null;
+      }
       emit();
-    });
-    // Trigger automatic sync immediately when tab returns to foreground with pending work
-    document.addEventListener('visibilitychange', () => {
+    };
+    // Trigger automatic sync immediately when tab returns to foreground with retryable work
+    onVisibilityHandler = () => {
       if (document.visibilityState !== 'visible') return;
+      const now = Date.now();
       const hasWork =
-        operations.some((o) => o.status === 'pending' || (o.status === 'failed' && o.attempts < MAX_RETRY_ATTEMPTS)) ||
-        unsyncedMediaCount > 0;
+        operations.some((o) => shouldRetryOp(o, now)) || unsyncedMediaCount > 0;
       if (hasWork && typeof navigator !== 'undefined' && navigator.onLine && !isSyncing) {
         void triggerSync('visibility-online');
       }
-    });
+    };
+    window.addEventListener('online', onOnlineHandler);
+    window.addEventListener('offline', onOfflineHandler);
+    document.addEventListener('visibilitychange', onVisibilityHandler);
     // Check server reachability periodically when tab is visible and retryable work exists
     periodicTimer = setInterval(() => {
       if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
@@ -237,14 +247,17 @@ export async function queueOfflineOperation(op: OfflineOperation): Promise<boole
 }
 
 export async function markServerUnreachable(): Promise<void> {
+  if (!serverReachable) return;
   serverReachable = false;
   emit();
 }
 
 export async function markServerReachable(): Promise<void> {
   const wasUnreachable = !serverReachable;
+  const nextOnline = typeof navigator !== 'undefined' ? navigator.onLine : true;
+  if (!wasUnreachable && isOnline === nextOnline) return;
   serverReachable = true;
-  isOnline = typeof navigator !== 'undefined' ? navigator.onLine : true;
+  isOnline = nextOnline;
   emit();
   if (wasUnreachable) {
     void triggerSync('reachability-restored');
@@ -343,7 +356,8 @@ export async function triggerSync(_reason = 'manual'): Promise<{
           updatedAt: Date.now(),
         };
         await updateOperation(currentOp);
-        await refreshOperations();
+        operations = operations.map((item) => (item.id === currentOp.id ? currentOp : item));
+        emit();
 
         try {
           await executor(currentOp, mediaRefMap);
@@ -479,6 +493,14 @@ export function disposeOfflineSyncEngine(): void {
   if (retryTimer) clearTimeout(retryTimer);
   if (periodicTimer) clearInterval(periodicTimer);
   if (justSyncedTimer) clearTimeout(justSyncedTimer);
+  if (typeof window !== 'undefined') {
+    if (onOnlineHandler) window.removeEventListener('online', onOnlineHandler);
+    if (onOfflineHandler) window.removeEventListener('offline', onOfflineHandler);
+    if (onVisibilityHandler) document.removeEventListener('visibilitychange', onVisibilityHandler);
+  }
+  onOnlineHandler = null;
+  onOfflineHandler = null;
+  onVisibilityHandler = null;
   retryTimer = null;
   periodicTimer = null;
   justSyncedTimer = null;

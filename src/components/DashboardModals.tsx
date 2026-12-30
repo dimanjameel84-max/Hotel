@@ -598,7 +598,7 @@ export const HotelMapModal: React.FC<{
   onClose: () => void;
   onPrint: (payload: PrintPayload) => void;
 }> = ({ open, rooms, brand, onClose, onPrint }) => {
-  const { t, trStatus, lang } = useI18n();
+  const { t, lang } = useI18n();
   const [docLang, setDocLang] = useState<AppLanguage>(lang);
   const captureRef = useRef<HTMLDivElement>(null);
 
@@ -610,13 +610,26 @@ export const HotelMapModal: React.FC<{
 
   const docI18n = getI18nForLang(docLang);
 
+  let available = 0;
+  let occupied = 0;
+  let reserved = 0;
+  let cleaning = 0;
+  let maintenance = 0;
+  for (const r of rooms) {
+    const st = String(r.status || 'متاحة').trim();
+    if (st === 'متاحة') available++;
+    else if (st === 'مشغولة') occupied++;
+    else if (st === 'تحت التنظيف') cleaning++;
+    else if (st === 'تحت الصيانة') maintenance++;
+    if (r.hasBooking) reserved++;
+  }
   const stats = {
     total: rooms.length,
-    available: rooms.filter((r) => String(r.status || 'متاحة').trim() === 'متاحة').length,
-    occupied: rooms.filter((r) => String(r.status || '').trim() === 'مشغولة').length,
-    reserved: rooms.filter((r) => r.hasBooking).length,
-    cleaning: rooms.filter((r) => String(r.status || '').trim() === 'تحت التنظيف').length,
-    maintenance: rooms.filter((r) => String(r.status || '').trim() === 'تحت الصيانة').length,
+    available,
+    occupied,
+    reserved,
+    cleaning,
+    maintenance,
   };
 
   const mappedRooms = rooms.map((r) => {
@@ -1091,7 +1104,8 @@ export const ArchivedGroupsModal: React.FC<{
   onClose: () => void;
   onPrint: (payload: PrintPayload) => void;
   showAlert: (title: string, msg: string, tone: 'info' | 'success' | 'warn' | 'error') => void;
-}> = ({ open, brand, onClose, onPrint, showAlert }) => {
+  syncRevision?: number;
+}> = ({ open, brand, onClose, onPrint, showAlert, syncRevision = 0 }) => {
   const { t, tf, trError, isRtl, lang } = useI18n();
   const [docLang, setDocLang] = useState<AppLanguage>(lang);
   const [groups, setGroups] = useState<ArchivedGroupSummary[]>([]);
@@ -1130,7 +1144,7 @@ export const ArchivedGroupsModal: React.FC<{
         showAlert(t.error, err instanceof Error ? trError(err.message) : t.archErrLoadList, 'error')
       )
       .finally(() => setLoading(false));
-  }, [open, lang, showAlert, t.error, t.archErrLoadList, trError]);
+  }, [open, lang, showAlert, t.error, t.archErrLoadList, trError, syncRevision]);
 
   const filtered = useMemo(() => {
     const q = search.trim().toLowerCase();

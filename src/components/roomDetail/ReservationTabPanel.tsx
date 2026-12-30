@@ -99,8 +99,8 @@ export const ReservationTabPanel: React.FC<ReservationTabPanelProps> = ({
     <div role="tabpanel" className="space-y-3.5 font-semibold">
       {/* Subtle header bar (saved reservation only) */}
       {hasSavedReservation && (
-        <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-[var(--theme-text-muted)]">
-          <span>{`${t.rmAdvanceResTitle} — ${t.rmResBadge}`}</span>
+        <div className="flex flex-wrap items-center justify-end sm:justify-between gap-2 text-xs text-[var(--theme-text-muted)]">
+          <span className="hidden sm:inline">{`${t.rmAdvanceResTitle} — ${t.rmResBadge}`}</span>
 
           <div className="flex flex-wrap items-center gap-x-4 gap-y-1">
             <button
@@ -321,26 +321,26 @@ export const ReservationTabPanel: React.FC<ReservationTabPanelProps> = ({
       </div>
 
       {/* Actions */}
-      <div className="border-t border-[var(--theme-border-soft)] pt-3 flex flex-wrap items-center justify-between gap-2">
-        <div className="flex flex-wrap items-center gap-2">
+      <div className="border-t border-[var(--theme-border-soft)] pt-3 flex flex-nowrap sm:flex-wrap items-center justify-between gap-1.5 sm:gap-2">
+        <div className="flex flex-nowrap sm:flex-wrap items-center gap-1.5 sm:gap-2 min-w-0">
           {hasSavedReservation && (
             <>
               <button
                 type="button"
                 disabled={busy}
                 onClick={onOpenSendInvoice}
-                className="px-3 h-9 rounded-xl border border-[var(--theme-border-accent)] bg-transparent text-[var(--theme-text-main)] text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer hover:bg-[var(--app-surface-subtle)] transition"
+                className="px-2 sm:px-3 h-9 rounded-xl border border-[var(--theme-border-accent)] bg-transparent text-[var(--theme-text-main)] text-[10.5px] sm:text-xs font-bold inline-flex items-center gap-1 sm:gap-1.5 whitespace-nowrap shrink-0 cursor-pointer hover:bg-[var(--app-surface-subtle)] transition"
               >
-                <Send className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400" />
+                <Send className="w-3 h-3 sm:w-3.5 sm:h-3.5 shrink-0 text-emerald-600 dark:text-emerald-400" />
                 <span>{t.rmSendInvoiceBtn}</span>
               </button>
               <button
                 type="button"
                 disabled={busy}
                 onClick={onOpenCancelModal}
-                className="px-3 h-9 rounded-xl border border-rose-300 dark:border-rose-800 bg-transparent text-rose-600 dark:text-rose-400 text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer hover:bg-rose-50 dark:hover:bg-rose-950/30 transition"
+                className="px-2 sm:px-3 h-9 rounded-xl border border-rose-300 dark:border-rose-800 bg-transparent text-rose-600 dark:text-rose-400 text-[10.5px] sm:text-xs font-bold inline-flex items-center gap-1 sm:gap-1.5 whitespace-nowrap shrink-0 cursor-pointer hover:bg-rose-50 dark:hover:bg-rose-950/30 transition"
               >
-                <Trash2 className="w-3.5 h-3.5" />
+                <Trash2 className="w-3 h-3 sm:w-3.5 sm:h-3.5 shrink-0" />
                 <span>{t.rmCancelResBtn}</span>
               </button>
             </>
@@ -351,7 +351,7 @@ export const ReservationTabPanel: React.FC<ReservationTabPanelProps> = ({
           type="button"
           disabled={busy || isMaintenance || hasInlineError || pendingConvertReservation}
           onClick={onStartConfirmReservation}
-          className="btn-grad-warning px-4 h-9 text-xs font-extrabold disabled:opacity-45 disabled:cursor-not-allowed"
+          className="btn-grad-warning px-2 sm:px-4 h-9 text-[10.5px] sm:text-xs font-extrabold whitespace-nowrap shrink-0 disabled:opacity-45 disabled:cursor-not-allowed"
         >
           {t.rmConfirmResBtn}
         </button>

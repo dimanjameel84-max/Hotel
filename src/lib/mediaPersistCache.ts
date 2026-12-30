@@ -113,23 +113,3 @@ export async function setPersistedPublicMedia(key: string, value: string): Promi
     // Ignore IDB quota/availability issues
   }
 }
-
-export async function deletePersistedPublicMedia(key: string): Promise<void> {
-  if (!key) return;
-  try {
-    const db = await openCacheDb();
-    if (!db) return;
-    await new Promise<void>((resolve) => {
-      try {
-        const tx = db.transaction(STORE_NAME, 'readwrite');
-        tx.objectStore(STORE_NAME).delete(key);
-        tx.oncomplete = () => resolve();
-        tx.onerror = () => resolve();
-      } catch {
-        resolve();
-      }
-    });
-  } catch {
-    // ignore
-  }
-}

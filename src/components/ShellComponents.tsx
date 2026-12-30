@@ -4,7 +4,6 @@ import {
   Building2,
   Check,
   CheckCircle2,
-  Download,
   Globe,
   Moon,
   Palette,
@@ -14,7 +13,7 @@ import {
   Waves,
   X,
 } from 'lucide-react';
-import { useAppUpdate, usePWAInstall } from '../hooks/usePWA';
+import { useAppUpdate } from '../hooks/usePWA';
 import { OfflineSyncWidget } from './OfflineSyncWidget';
 import { selectReleaseNotesForLang } from '../lib/appVersion';
 import { LANGUAGE_OPTIONS, useI18n } from '../lib/i18n';
@@ -138,128 +137,6 @@ export const HotelIconImg: React.FC<{
 
 export const OfflineIndicator: React.FC = () => {
   return <OfflineSyncWidget />;
-};
-
-export const PWAInstallControl: React.FC<{
-  hotelName: string;
-  brand?: Partial<HotelBrandInfo> | null;
-}> = ({ hotelName, brand }) => {
-  const { isInstallable, isInstalled, isIOS, install } = usePWAInstall();
-  const { t } = useI18n();
-  const [showModal, setShowModal] = useState(false);
-
-  if (isInstalled) return null;
-
-  const isAndroid = typeof navigator !== 'undefined' && /android/i.test(navigator.userAgent);
-  const deviceLabel = isIOS
-    ? 'iPhone / iPad'
-    : isAndroid
-      ? t.pwaAndroidLabel
-      : t.pwaDesktopLabel;
-
-  const handleClick = async () => {
-    if (isInstallable) {
-      const ok = await install();
-      if (ok) return;
-    }
-    setShowModal(true);
-  };
-
-  return (
-    <>
-      <button
-        type="button"
-        onClick={handleClick}
-        className="btn install-desktop-btn px-3 py-2 text-xs min-h-[38px] whitespace-nowrap shrink-0"
-      >
-        <Download className="w-4 h-4" />
-        <span>{t.pwaInstallBtn}</span>
-      </button>
-
-      {showModal && (
-        <div
-          className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 backdrop-blur-xs p-4"
-          onClick={() => setShowModal(false)}
-        >
-          <div
-            className="w-full max-w-md rounded-[18px] bg-[var(--app-surface)] text-[var(--theme-text-main)] border border-[var(--theme-border-soft)] shadow-2xl overflow-hidden"
-            onClick={(e) => e.stopPropagation()}
-          >
-            <div className="flex items-center justify-between px-5 py-4 [background:var(--theme-banner-grad)] text-white">
-              <h5 className="font-bold text-base mb-0">{t.pwaInstallModalTitle}</h5>
-              <button
-                type="button"
-                onClick={() => setShowModal(false)}
-                className="w-8 h-8 rounded-lg bg-white/15 border border-white/30 text-white font-extrabold flex items-center justify-center cursor-pointer"
-                aria-label={t.close}
-              >
-                ×
-              </button>
-            </div>
-            <div className="p-5 text-center space-y-3 text-sm">
-              <div className="flex justify-center">
-                <HotelIconImg
-                  brand={brand}
-                  alt={hotelName || t.defaultBrandTitle}
-                  className="w-[76px] h-[76px] rounded-[18px] object-cover bg-[var(--app-surface-subtle)] border-2 border-[var(--theme-border-accent)] shadow-md"
-                />
-              </div>
-              <h6 className="font-bold text-base text-[var(--theme-accent-primary)] mb-1">
-                {hotelName || t.defaultBrandTitle}
-              </h6>
-              <div>
-                <span className="inline-block px-3 py-1 rounded-lg text-xs font-bold [background:var(--theme-btn-primary-grad)] text-white">
-                  {deviceLabel}
-                </span>
-              </div>
-              <p className="text-xs text-[var(--theme-text-muted)]">{t.pwaModalLead}</p>
-
-              <div className="text-start hotel-subtle-box p-3 text-xs font-semibold leading-relaxed">
-                {isIOS ? (
-                  <ol className="list-decimal list-inside space-y-1.5">
-                    <li>{t.pwaIosStep1}</li>
-                    <li>{t.pwaIosStep2}</li>
-                    <li>{t.pwaIosStep3}</li>
-                  </ol>
-                ) : (
-                  <ol className="list-decimal list-inside space-y-1.5">
-                    <li>
-                      <strong>{t.pwaAndroidChromeTitle}</strong> {t.pwaAndroidChromeStep}
-                    </li>
-                    <li>
-                      <strong>{t.pwaDesktopTitle}</strong> {t.pwaDesktopStep}
-                    </li>
-                  </ol>
-                )}
-              </div>
-
-              <div className="flex justify-center gap-2 pt-2 flex-wrap">
-                {isInstallable && (
-                  <button
-                    type="button"
-                    onClick={async () => {
-                      await install();
-                      setShowModal(false);
-                    }}
-                    className="btn-grad-success px-5 py-2.5 text-xs"
-                  >
-                    {t.pwaInstallConfirm}
-                  </button>
-                )}
-                <button
-                  type="button"
-                  onClick={() => setShowModal(false)}
-                  className="btn-grad-secondary px-5 py-2.5 text-xs"
-                >
-                  {t.close}
-                </button>
-              </div>
-            </div>
-          </div>
-        </div>
-      )}
-    </>
-  );
 };
 
 const LanguageFlagIcon: React.FC<{ langId: import('../lib/i18n').AppLanguage }> = ({ langId }) => {
@@ -401,6 +278,14 @@ export const LanguageSwitcherButton: React.FC = () => {
   );
 };
 
+const DOC_LANG_PRIORITY: Record<string, number> = { ar: 0, kmr: 1, ckb: 2, en: 3 };
+const ORDERED_DOCUMENT_LANG_OPTIONS = [...LANGUAGE_OPTIONS].sort(
+  (a, b) => (DOC_LANG_PRIORITY[a.id] ?? 9) - (DOC_LANG_PRIORITY[b.id] ?? 9)
+);
+const BILINGUAL_DOCUMENT_LANG_OPTIONS = ORDERED_DOCUMENT_LANG_OPTIONS.filter(
+  (opt) => opt.id === 'ar' || opt.id === 'en'
+);
+
 export const DocumentLangSelector: React.FC<{
   value: import('../lib/i18n').AppLanguage;
   onChange: (lang: import('../lib/i18n').AppLanguage) => void;
@@ -408,13 +293,7 @@ export const DocumentLangSelector: React.FC<{
   bilingualOnly?: boolean;
 }> = ({ value, onChange, compact = false, bilingualOnly = false }) => {
   const { t } = useI18n();
-  const langPriority: Record<string, number> = { ar: 0, kmr: 1, ckb: 2, en: 3 };
-  const orderedOptions = [...LANGUAGE_OPTIONS].sort(
-    (a, b) => (langPriority[a.id] ?? 9) - (langPriority[b.id] ?? 9)
-  );
-  const options = bilingualOnly
-    ? orderedOptions.filter((opt) => opt.id === 'ar' || opt.id === 'en')
-    : orderedOptions;
+  const options = bilingualOnly ? BILINGUAL_DOCUMENT_LANG_OPTIONS : ORDERED_DOCUMENT_LANG_OPTIONS;
   return (
     <div
       className={`rounded-xl border border-[var(--theme-border-soft)] bg-[var(--app-surface-subtle)] ${
@@ -576,17 +455,6 @@ export const ThemeSwitcherButton: React.FC<{
     </>
   );
 };
-
-export const HeaderLangAndThemeControls: React.FC<{
-  theme: ColorTheme;
-  onThemeChange: (t: ColorTheme) => void;
-  showTheme?: boolean;
-}> = ({ theme, onThemeChange, showTheme = true }) => (
-  <div className="inline-flex items-center gap-1.5 shrink-0">
-    <LanguageSwitcherButton />
-    {showTheme && <ThemeSwitcherButton theme={theme} onChange={onThemeChange} iconOnly />}
-  </div>
-);
 
 export interface AlertState {
   open: boolean;

@@ -224,18 +224,6 @@ export async function saveOfflineMedia(rec: OfflineMediaRecord): Promise<void> {
   await idbReq(tx.objectStore(STORE_MEDIA).put(rec));
 }
 
-export async function getOfflineMedia(id: string): Promise<OfflineMediaRecord | null> {
-  const db = await openOfflineDb();
-  if (!db) return memoryFallbackMedia.get(id) ?? null;
-  try {
-    const tx = db.transaction(STORE_MEDIA, 'readonly');
-    const row = await idbReq<OfflineMediaRecord | undefined>(tx.objectStore(STORE_MEDIA).get(id));
-    return row ?? null;
-  } catch {
-    return memoryFallbackMedia.get(id) ?? null;
-  }
-}
-
 export async function listUnsyncedMedia(hotelId?: string): Promise<OfflineMediaRecord[]> {
   const db = await openOfflineDb();
   let rows: OfflineMediaRecord[];

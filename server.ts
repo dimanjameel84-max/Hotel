@@ -72,15 +72,6 @@ async function startServer() {
     ]);
   });
 
-  // Error handler
-  app.use((err: unknown, _req: Request, res: Response, _next: NextFunction) => {
-    const isProd = process.env.NODE_ENV === 'production';
-    const msg =
-      !isProd && err instanceof Error ? err.message : 'Internal server error.';
-    console.error('Server error:', err);
-    return res.status(500).json({ error: msg });
-  });
-
   const httpServer = http.createServer(app);
 
   // Ensure version manifest is never cached in dev or production
@@ -165,6 +156,18 @@ async function startServer() {
       res.sendFile(path.join(distDir, 'index.html'));
     });
   }
+
+  // Error handler (registered after all routes so it catches downstream errors)
+  app.use((err: unknown, _req: Request, res: Response, next: NextFunction) => {
+    if (res.headersSent) {
+      return next(err);
+    }
+    const isProd = process.env.NODE_ENV === 'production';
+    const msg =
+      !isProd && err instanceof Error ? err.message : 'Internal server error.';
+    console.error('Server error:', err);
+    return res.status(500).json({ error: msg });
+  });
 
   httpServer.on('error', (err) => {
     console.error('HTTP server error:', err);

@@ -3,7 +3,6 @@ import {
   clearActiveSessionToken,
   ensureGoogleSignedIn,
   firestoreApi,
-  getActiveSessionToken,
   getCurrentGoogleAuthStatus,
   isCurrentUserAuthorizedStaff,
   resetActiveHotelSelection,
@@ -17,10 +16,6 @@ import {
 
 export function setAuthToken(token: string) {
   setActiveSessionToken(token);
-}
-
-export function getAuthToken(): string {
-  return getActiveSessionToken();
 }
 
 export function clearAuthToken() {
@@ -99,4 +94,7 @@ export const api = {
   loadMoreHrEntries: firestoreApi.loadMoreHrEntries,
   loadMoreVouchers: firestoreApi.loadMoreVouchers,
   getPaginationStatus: firestoreApi.getPaginationStatus,
+  subscribePublicState: firestoreApi.subscribePublicState,
+  subscribeHotelState: firestoreApi.subscribeHotelState,
+  subscribeAuditLogs: firestoreApi.subscribeAuditLogs,
 };

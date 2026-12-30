@@ -51,12 +51,6 @@ async function startServer() {
       }
     ]);
   });
-  app.use((err, _req, res, _next) => {
-    const isProd = process.env.NODE_ENV === "production";
-    const msg = !isProd && err instanceof Error ? err.message : "Internal server error.";
-    console.error("Server error:", err);
-    return res.status(500).json({ error: msg });
-  });
   const httpServer = http.createServer(app);
   app.use("/version.json", (_req, res, next) => {
     res.setHeader("Cache-Control", "no-cache, no-store, must-revalidate");
@@ -126,6 +120,15 @@ async function startServer() {
       res.sendFile(path.join(distDir, "index.html"));
     });
   }
+  app.use((err, _req, res, next) => {
+    if (res.headersSent) {
+      return next(err);
+    }
+    const isProd = process.env.NODE_ENV === "production";
+    const msg = !isProd && err instanceof Error ? err.message : "Internal server error.";
+    console.error("Server error:", err);
+    return res.status(500).json({ error: msg });
+  });
   httpServer.on("error", (err) => {
     console.error("HTTP server error:", err);
     process.exitCode = 1;

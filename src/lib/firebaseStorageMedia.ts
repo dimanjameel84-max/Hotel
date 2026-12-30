@@ -33,10 +33,6 @@ export function isRemoteHttpUrl(value: string): boolean {
   return s.startsWith('https://') || s.startsWith('http://');
 }
 
-export function isStorageUnavailable(): boolean {
-  return storageUnavailableForSession;
-}
-
 /**
  * Attempts to upload a validated image data URL to Firebase Storage.
  * Returns the HTTPS download URL on success, or null if Storage is not

@@ -83,6 +83,7 @@ interface Props {
   onPrint: (payload: PrintPayload) => void;
   showAlert: (title: string, msg: string, tone: 'info' | 'success' | 'warn' | 'error') => void;
   openServiceRequestsCount?: number;
+  syncRevision?: number;
 }
 
 const ROOM_TYPES: RoomType[] = [
@@ -113,6 +114,7 @@ export const AdminConsole: React.FC<Props> = ({
   onPrint,
   showAlert,
   openServiceRequestsCount = 0,
+  syncRevision = 0,
 }) => {
   const { t, tf, lang, isRtl, trStatus, trType, trError } = useI18n();
   const [docLang, setDocLang] = useState<AppLanguage>(lang);
@@ -233,10 +235,23 @@ export const AdminConsole: React.FC<Props> = ({
     setHotelEmail(appState.hotelEmail || '');
     setHotelMapUrl(appState.hotelMapUrl || '');
     setEditableTexts(appState.carouselTexts || []);
+  }, [
+    appState.hotelName,
+    appState.hotelPhone,
+    appState.hotelPhone1,
+    appState.hotelPhone2,
+    appState.hotelPhone3,
+    appState.hotelAddress,
+    appState.hotelEmail,
+    appState.hotelMapUrl,
+    appState.carouselTexts,
+  ]);
+
+  useEffect(() => {
     if (!mediaRoomRowIndex && appState.rooms.length > 0) {
       setMediaRoomRowIndex(appState.rooms[0].rowIndex);
     }
-  }, [appState, mediaRoomRowIndex]);
+  }, [appState.rooms, mediaRoomRowIndex]);
 
   const brand: HotelBrandInfo = useMemo(
     () => ({
@@ -283,7 +298,7 @@ export const AdminConsole: React.FC<Props> = ({
     return () => {
       active = false;
     };
-  }, [hubFromDate, hubToDate]);
+  }, [hubFromDate, hubToDate, syncRevision]);
 
   const filteredExpenses = useMemo(() => {
     const all = appState.expenses || [];
@@ -1162,12 +1177,20 @@ export const AdminConsole: React.FC<Props> = ({
 
   const dailySummary = useMemo(() => {
     const roomsList = appState.rooms || [];
-    const occupied = roomsList.filter((r) => String(r.status || '').trim() === 'مشغولة').length;
-    const available = roomsList.filter((r) => String(r.status || 'متاحة').trim() === 'متاحة').length;
-    const cleaning = roomsList.filter((r) => String(r.status || '').trim() === 'تحت التنظيف').length;
-    const maintenance = roomsList.filter((r) => String(r.status || '').trim() === 'تحت الصيانة').length;
     const todayStr = getLocalTodayIso();
-    const dueCheckout = roomsList.filter((r) => Boolean(getRoomDueStatus(r, todayStr))).length;
+    let occupied = 0;
+    let available = 0;
+    let cleaning = 0;
+    let maintenance = 0;
+    let dueCheckout = 0;
+    for (const r of roomsList) {
+      const st = String(r.status || 'متاحة').trim();
+      if (st === 'مشغولة') occupied++;
+      else if (st === 'متاحة') available++;
+      else if (st === 'تحت التنظيف') cleaning++;
+      else if (st === 'تحت الصيانة') maintenance++;
+      if (getRoomDueStatus(r, todayStr)) dueCheckout++;
+    }
     return { occupied, available, cleaning, maintenance, dueCheckout };
   }, [appState.rooms]);
 

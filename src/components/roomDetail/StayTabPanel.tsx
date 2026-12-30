@@ -153,8 +153,8 @@ export const StayTabPanel: React.FC<StayTabPanelProps> = ({
 
       {/* Subtle role hint (occupied room only) */}
       {isOccupied && (
-        <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-[var(--theme-text-muted)]">
-          <span>{t.rmStayHintOccupied}</span>
+        <div className="flex flex-wrap items-center justify-end sm:justify-between gap-2 text-xs text-[var(--theme-text-muted)]">
+          <span className="hidden sm:inline">{t.rmStayHintOccupied}</span>
           <button
             type="button"
             disabled={busy || isBlocked || hasInlineError}
@@ -459,14 +459,14 @@ export const StayTabPanel: React.FC<StayTabPanelProps> = ({
       )}
 
       {/* Actions */}
-      <div className="border-t border-[var(--theme-border-soft)] pt-3 flex flex-wrap items-center justify-between gap-2">
-        <div className="flex flex-wrap items-center gap-2">
+      <div className="border-t border-[var(--theme-border-soft)] pt-3 flex flex-nowrap sm:flex-wrap items-center justify-between gap-1.5 sm:gap-2">
+        <div className="flex flex-nowrap sm:flex-wrap items-center gap-1.5 sm:gap-2 min-w-0">
           {isOccupied && (
             <button
               type="button"
               disabled={busy}
               onClick={onStartCheckout}
-              className="btn-grad-success px-4 h-9 text-xs font-extrabold"
+              className="btn-grad-success px-2 sm:px-4 h-9 text-[10.5px] sm:text-xs font-extrabold whitespace-nowrap shrink-0"
             >
               {t.rmCheckoutSettleBtn}
             </button>
@@ -476,9 +476,9 @@ export const StayTabPanel: React.FC<StayTabPanelProps> = ({
               type="button"
               disabled={busy}
               onClick={onOpenPaymentReceipt}
-              className="px-3 h-9 rounded-xl border border-[var(--theme-border-accent)] bg-transparent text-[var(--theme-text-main)] text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer hover:bg-[var(--app-surface-subtle)] transition"
+              className="px-2 sm:px-3 h-9 rounded-xl border border-[var(--theme-border-accent)] bg-transparent text-[var(--theme-text-main)] text-[10.5px] sm:text-xs font-bold inline-flex items-center gap-1 sm:gap-1.5 whitespace-nowrap shrink-0 cursor-pointer hover:bg-[var(--app-surface-subtle)] transition"
             >
-              <Receipt className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400" />
+              <Receipt className="w-3 h-3 sm:w-3.5 sm:h-3.5 shrink-0 text-emerald-600 dark:text-emerald-400" />
               <span>{t.rmPaymentReceiptBtn}</span>
             </button>
           )}
@@ -488,9 +488,9 @@ export const StayTabPanel: React.FC<StayTabPanelProps> = ({
           type="button"
           disabled={busy || isBlocked || hasInlineError}
           onClick={onStartCheckin}
-          className="btn-grad-primary px-4 h-9 text-xs font-extrabold disabled:opacity-45 disabled:cursor-not-allowed"
+          className="btn-grad-primary px-2 sm:px-4 h-9 text-[10.5px] sm:text-xs font-extrabold whitespace-nowrap shrink-0 disabled:opacity-45 disabled:cursor-not-allowed"
         >
-          <Check className="w-4 h-4" />
+          <Check className="w-3.5 h-3.5 sm:w-4 sm:h-4 shrink-0" />
           <span>{isOccupied ? t.rmApproveExtendBtn : t.rmApproveCheckinBtn}</span>
         </button>
       </div>

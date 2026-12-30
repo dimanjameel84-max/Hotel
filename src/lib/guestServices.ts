@@ -379,16 +379,6 @@ export async function createOrRotateGuestPass(
   };
 }
 
-export async function getOrCreateGuestPassForRoom(
-  hotelId: string,
-  roomId: string,
-  roomNumber: string
-): Promise<GuestPassRecord> {
-  const existing = await getActiveGuestPassForRoom(hotelId, roomId);
-  if (existing) return existing;
-  return createOrRotateGuestPass(hotelId, roomId, roomNumber, false);
-}
-
 export async function deactivateRoomGuestPasses(hotelId: string, roomId: string): Promise<void> {
   if (!isFirebaseConfigured || !db || !auth?.currentUser || !hotelId || !roomId) return;
   try {
@@ -773,27 +763,5 @@ export async function updateServiceRequestStatusAndReply(params: {
     await batch.commit();
   } catch (err) {
     handleFirestoreError(err, OperationType.UPDATE, `hotels/${hotelId}/service_requests/${request.id}`);
-  }
-}
-
-export async function markStaffRequestRead(
-  hotelId: string,
-  request: ServiceRequestRecord
-): Promise<void> {
-  if (!isFirebaseConfigured || !db || !auth?.currentUser || request.staffRead) return;
-  try {
-    const batch = writeBatch(db);
-    const updatePayload = {
-      staffRead: true,
-      updatedAt: serverTimestamp(),
-    };
-    batch.update(doc(db, 'hotels', hotelId, 'service_requests', request.id), updatePayload);
-    batch.update(
-      doc(db, 'hotels', hotelId, 'guest_passes', request.passId, 'tickets', request.id),
-      updatePayload
-    );
-    await batch.commit();
-  } catch {
-    // Non-blocking read marker
   }
 }

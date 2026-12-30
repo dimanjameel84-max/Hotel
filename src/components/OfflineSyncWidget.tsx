@@ -41,6 +41,7 @@ export const OfflineSyncWidget: React.FC = () => {
   if (!sync) return null;
 
   const totalAttention = sync.pendingCount + sync.conflictCount + sync.failedCount;
+  const activeOps = sync.operations.filter((o) => o.status !== 'synced');
 
   const statusMeta = (() => {
     switch (sync.visualState) {
@@ -194,15 +195,13 @@ export const OfflineSyncWidget: React.FC = () => {
                 </div>
               </div>
 
-              {sync.operations.filter((o) => o.status !== 'synced').length === 0 ? (
+              {activeOps.length === 0 ? (
                 <div className="rounded-xl border border-emerald-500/30 bg-emerald-500/10 p-3 text-center font-bold text-emerald-700 dark:text-emerald-300">
                   {t.syncNoPendingMsg}
                 </div>
               ) : (
                 <div className="space-y-2">
-                  {sync.operations
-                    .filter((o) => o.status !== 'synced')
-                    .map((op) => {
+                  {activeOps.map((op) => {
                       const isConflict = op.status === 'conflict';
                       const isFailed = op.status === 'failed';
                       return (
@@ -310,13 +309,13 @@ export const OfflineSyncWidget: React.FC = () => {
 };
 
 export const OfflineSyncBlockingOverlay: React.FC = () => {
-  const [sync, setSync] = useState<OfflineSyncSnapshot | null>(null);
+  const [isBlocking, setIsBlocking] = useState(false);
 
   useEffect(() => {
-    return subscribeOfflineSync((snap) => setSync(snap));
+    return subscribeOfflineSync((snap) => {
+      setIsBlocking((prev) => (prev === snap.isSyncing ? prev : snap.isSyncing));
+    });
   }, []);
-
-  const isBlocking = Boolean(sync?.isSyncing);
 
   useEffect(() => {
     if (!isBlocking) return;

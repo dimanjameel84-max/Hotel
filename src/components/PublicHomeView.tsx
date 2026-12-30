@@ -1,11 +1,13 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { lazy, Suspense, useEffect, useMemo, useRef, useState } from 'react';
 import {
+  BedDouble,
   BellRing,
   ChevronLeft,
   ChevronRight,
   DoorOpen,
   Headset,
   Images,
+  Layers,
   Mail,
   MapPin,
   MessageCircle,
@@ -24,8 +26,11 @@ import {
   normalizeFloorValue,
 } from '../lib/utils';
 import type { PublicRoomData, PublicStateResponse } from '../types';
-import { GuestServicePortal } from './GuestServicePortal';
 import { HotelLogo } from './ShellComponents';
+
+const GuestServicePortal = lazy(() =>
+  import('./GuestServicePortal').then((m) => ({ default: m.GuestServicePortal }))
+);
 
 interface Props {
   publicState: PublicStateResponse;
@@ -61,7 +66,10 @@ export const PublicHomeView: React.FC<Props> = ({ publicState, onGoToLogin }) =>
 
   const images = publicState.carouselImages || [];
   const texts = publicState.carouselTexts || [];
-  const availableRooms = (publicState.rooms || []).filter((r) => r.status === 'متاحة');
+  const availableRooms = useMemo(
+    () => (publicState.rooms || []).filter((r) => r.status === 'متاحة'),
+    [publicState.rooms]
+  );
   const floorLabels = useMemo(
     () => ({
       ground: t.adminFloorGround,
@@ -99,26 +107,33 @@ export const PublicHomeView: React.FC<Props> = ({ publicState, onGoToLogin }) =>
       (r) => (normalizeFloorValue(r.floor) || '__UNASSIGNED__') === floorFilter
     );
   }, [availableRooms, floorFilter, hasPublicFloors]);
-  const phones = collectHotelUniquePhones(publicState);
+  const phones = useMemo(() => collectHotelUniquePhones(publicState), [publicState]);
   const primaryPhone = publicState.hotelPhone || phones[0] || '';
-  const whatsappDirectUrl = buildWhatsappDirectUrl(primaryPhone);
+  const whatsappDirectUrl = useMemo(() => buildWhatsappDirectUrl(primaryPhone), [primaryPhone]);
   const hasWhatsappCall = Boolean(whatsappDirectUrl);
   const hasMap = isSafeHttpUrl(publicState.hotelMapUrl || '');
   const hasAddress = Boolean((publicState.hotelAddress || '').trim());
   const hasEmail = Boolean((publicState.hotelEmail || '').trim());
-  const logoSrc = getEffectiveLogoSrc(publicState);
+  const logoSrc = useMemo(() => getEffectiveLogoSrc(publicState), [publicState]);
+  const carouselPaused = showRoomsModal || showGuestService || Boolean(galleryRoom);
 
   useEffect(() => {
-    if (images.length <= 1) return;
-    const t = setInterval(() => setImgIndex((i) => (i + 1) % images.length), 5000);
+    if (images.length <= 1 || carouselPaused) return;
+    const t = setInterval(() => {
+      if (typeof document !== 'undefined' && document.hidden) return;
+      setImgIndex((i) => (i + 1) % images.length);
+    }, 5000);
     return () => clearInterval(t);
-  }, [images.length]);
+  }, [images.length, carouselPaused]);
 
   useEffect(() => {
-    if (texts.length <= 1) return;
-    const t = setInterval(() => setTxtIndex((i) => (i + 1) % texts.length), 4500);
+    if (texts.length <= 1 || carouselPaused) return;
+    const t = setInterval(() => {
+      if (typeof document !== 'undefined' && document.hidden) return;
+      setTxtIndex((i) => (i + 1) % texts.length);
+    }, 4500);
     return () => clearInterval(t);
-  }, [texts.length]);
+  }, [texts.length, carouselPaused]);
 
   useEffect(() => {
     setSecretLoginRevealed(false);
@@ -527,13 +542,25 @@ export const PublicHomeView: React.FC<Props> = ({ publicState, onGoToLogin }) =>
                             {trStatus(room.status)}
                           </span>
                         </div>
-                        <p className="text-xs text-[var(--theme-text-muted)] mb-0 flex flex-wrap items-center gap-1.5">
-                          <span>
-                            {trType(room.type)} • {tf('publicBedsCountLabel', { beds: room.beds })}
+                        <p className="text-xs text-[var(--theme-text-muted)] mb-0 flex flex-wrap items-center gap-1.5 leading-snug">
+                          <span>{trType(room.type)}</span>
+                          <span>•</span>
+                          <span
+                            className="inline-flex items-center gap-1 tabular-nums"
+                            title={tf('publicBedsCountLabel', { beds: room.beds })}
+                            aria-label={tf('publicBedsCountLabel', { beds: room.beds })}
+                          >
+                            <BedDouble className="w-3.5 h-3.5 shrink-0" />
+                            <span>{room.beds}</span>
                           </span>
                           {cleanFloor && (
-                            <span className="inline-block px-1.5 py-0.5 rounded bg-[var(--theme-surface-light)] border border-[var(--theme-border-soft)] text-[10px] font-bold text-[var(--theme-text-main)]">
-                              {formatFloorLabel(cleanFloor, floorLabels)}
+                            <span
+                              className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-[var(--theme-surface-light)] border border-[var(--theme-border-soft)] text-[10px] font-bold text-[var(--theme-text-main)] tabular-nums"
+                              title={formatFloorLabel(cleanFloor, floorLabels)}
+                              aria-label={formatFloorLabel(cleanFloor, floorLabels)}
+                            >
+                              <Layers className="w-3 h-3 shrink-0 opacity-75" />
+                              <span>{cleanFloor}</span>
                             </span>
                           )}
                         </p>
@@ -758,14 +785,16 @@ export const PublicHomeView: React.FC<Props> = ({ publicState, onGoToLogin }) =>
         </div>
       )}
 
-      {publicState.hotelId && !publicState.hideServicesButton && (
-        <GuestServicePortal
-          open={showGuestService}
-          hotelId={publicState.hotelId}
-          hotelName={publicState.hotelName || t.defaultHotelName}
-          fallbackRoomNumbers={fallbackRoomNumbers}
-          onClose={() => setShowGuestService(false)}
-        />
+      {publicState.hotelId && !publicState.hideServicesButton && showGuestService && (
+        <Suspense fallback={null}>
+          <GuestServicePortal
+            open={showGuestService}
+            hotelId={publicState.hotelId}
+            hotelName={publicState.hotelName || t.defaultHotelName}
+            fallbackRoomNumbers={fallbackRoomNumbers}
+            onClose={() => setShowGuestService(false)}
+          />
+        </Suspense>
       )}
     </div>
   );

@@ -1,4 +1,3 @@
-import { toBlob } from 'html-to-image';
 import {
   formatTemplate,
   getLanguageMeta,
@@ -11,10 +10,6 @@ import type { HotelBrandInfo, PaymentMethod, RoomData } from '../types';
 
 export const PROGRAM_ICON_URL = '/pwa-512x512.png';
 export const PROGRAM_SUPPORT_PHONE_DISPLAY = '009647701608277';
-
-export function getProgramIconSrc(_brand?: Partial<HotelBrandInfo> | null): string {
-  return PROGRAM_ICON_URL;
-}
 
 export function getEffectiveLogoSrc(brand?: Partial<HotelBrandInfo> | null): string {
   const candidate = String(brand?.hotelLogo || '').trim();
@@ -2054,13 +2049,14 @@ export async function captureElementToPngAndShare(
         },
       };
       try {
-        blob = await toBlob(clone, captureOpts);
-      } catch {
+        const { toBlob } = await import('html-to-image');
         try {
-          blob = await toBlob(clone, { ...captureOpts, skipFonts: true });
+          blob = await toBlob(clone, captureOpts);
         } catch {
-          blob = null;
+          blob = await toBlob(clone, { ...captureOpts, skipFonts: true });
         }
+      } catch {
+        blob = null;
       }
     } finally {
       if (host.parentNode) {
@@ -2083,29 +2079,6 @@ export function normalizeFloorValue(raw: unknown): string {
     .trim()
     .replace(/\s+/g, ' ')
     .slice(0, 20);
-}
-
-export function inferFloorFromRoomNumber(roomNumber: string): string {
-  const clean = String(roomNumber || '').trim().toUpperCase();
-  if (!clean) return '';
-  if (/^G\d/.test(clean) || clean === 'G') return 'G';
-  if (/^M\d/.test(clean) || clean === 'M') return 'M';
-  const match = clean.match(/\d+/);
-  if (!match) return '';
-  const digits = match[0];
-  if (digits.length === 4) {
-    const f = parseInt(digits.slice(0, 2), 10);
-    return f > 0 ? String(f) : 'G';
-  }
-  if (digits.length === 3) {
-    const f = parseInt(digits[0], 10);
-    return f > 0 ? String(f) : 'G';
-  }
-  if (digits.length <= 2) {
-    const n = parseInt(digits, 10);
-    if (n === 0) return 'G';
-  }
-  return '';
 }
 
 export function compareFloors(a: string, b: string): number {

@@ -79,9 +79,21 @@ export const AdminFirebaseDataModal: React.FC<Props> = ({ open, onClose, showAle
   }, [showAlert, t.auditFetchErrTitle, t.auditFetchErrFallback, trError]);
 
   useEffect(() => {
-    if (open) {
-      loadData();
-    }
+    if (!open) return;
+    loadData();
+    const unsub = api.subscribeAuditLogs({
+      onLogs: (liveLogs) => {
+        setData((prev) => {
+          if (!prev) return prev;
+          const derived = prev.auditLogs.filter((l) => l.source === 'derived');
+          const seen = new Set(liveLogs.map((l) => l.id));
+          const merged = [...liveLogs, ...derived.filter((l) => !seen.has(l.id))];
+          return { ...prev, auditLogs: merged };
+        });
+      },
+      onError: () => undefined,
+    });
+    return unsub;
   }, [open, loadData]);
 
   const actorOptions = useMemo(() => {
