@@ -2,12 +2,15 @@ import tailwindcss from '@tailwindcss/vite';
 import react from '@vitejs/plugin-react';
 import fs from 'fs';
 import path from 'path';
+import { fileURLToPath } from 'url';
 import {defineConfig} from 'vite';
 import {VitePWA} from 'vite-plugin-pwa';
 
+const CONFIG_DIR = path.dirname(fileURLToPath(import.meta.url));
+
 function readPackageVersion(): string {
   try {
-    const pkgPath = path.resolve(__dirname, 'package.json');
+    const pkgPath = path.resolve(CONFIG_DIR, 'package.json');
     const pkg = JSON.parse(fs.readFileSync(pkgPath, 'utf-8')) as { version?: string };
     const ver = String(pkg.version || '').trim();
     if (/^\d+\.\d+\.\d+(-[0-9A-Za-z.-]+)?$/.test(ver)) {
@@ -49,7 +52,6 @@ export default defineConfig(() => {
           'pwa-256x256.png',
           'pwa-512x512.png',
           'pwa-maskable-512x512.png',
-          'icon.svg',
         ],
         manifest: {
           id: '/',
@@ -106,7 +108,7 @@ export default defineConfig(() => {
         },
         workbox: {
           maximumFileSizeToCacheInBytes: 5 * 1024 * 1024,
-          globPatterns: ['**/*.{js,css,html,ico,png,svg,woff,woff2}'],
+          globPatterns: ['**/*.{js,css,html,ico,png,woff,woff2}'],
           ignoreURLParametersMatching: [/^v$/],
           navigateFallbackDenylist: [/^\/api/, /^\/\.well-known/, /^\/version\.json/],
           runtimeCaching: [
@@ -141,8 +143,7 @@ export default defineConfig(() => {
           ],
         },
         devOptions: {
-          enabled: true,
-          type: 'module',
+          enabled: false,
         },
       }),
     ],
@@ -151,6 +152,9 @@ export default defineConfig(() => {
         output: {
           manualChunks(id: string) {
             if (!id.includes('node_modules')) return undefined;
+            if (id.includes('/firebase/storage') || id.includes('@firebase/storage')) {
+              return 'vendor-firebase-storage';
+            }
             if (id.includes('/firebase/') || id.includes('@firebase/')) {
               return 'vendor-firebase';
             }
@@ -174,7 +178,7 @@ export default defineConfig(() => {
     },
     resolve: {
       alias: {
-        '@': path.resolve(__dirname, '.'),
+        '@': path.resolve(CONFIG_DIR, '.'),
       },
     },
     server: {

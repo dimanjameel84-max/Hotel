@@ -155,6 +155,12 @@ testConnection();
 
 let authInitialized = false;
 let authInitPromise: Promise<User | null> | null = null;
+let authStateListenerActive = false;
+
+export function isAuthReadyConfirmed(): boolean {
+  return authInitialized;
+}
+
 export function waitForAuthReady(): Promise<User | null> {
   if (!isFirebaseConfigured || !auth) return Promise.resolve(null);
   if (authInitialized) return Promise.resolve(auth.currentUser);
@@ -164,16 +170,32 @@ export function waitForAuthReady(): Promise<User | null> {
   }
   if (!authInitPromise) {
     authInitPromise = new Promise<User | null>((resolve) => {
+      let settled = false;
       const timer = setTimeout(() => {
-        authInitialized = true;
+        if (settled) return;
+        settled = true;
+        // Do NOT lock authInitialized=true on a slow hydration timeout so a
+        // subsequent check can still pick up the persisted Firebase Auth user.
+        if (auth.currentUser) {
+          authInitialized = true;
+        } else {
+          authInitPromise = null;
+        }
         resolve(auth.currentUser);
       }, 2500);
-      const unsub = onAuthStateChanged(auth, (user) => {
-        clearTimeout(timer);
-        unsub();
-        authInitialized = true;
-        resolve(user);
-      });
+      if (!authStateListenerActive) {
+        authStateListenerActive = true;
+        const unsub = onAuthStateChanged(auth, (user) => {
+          clearTimeout(timer);
+          unsub();
+          authStateListenerActive = false;
+          authInitialized = true;
+          if (!settled) {
+            settled = true;
+            resolve(user);
+          }
+        });
+      }
     });
   }
   return authInitPromise;

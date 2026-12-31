@@ -1,11 +1,18 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import { Lock, Printer, Receipt, X } from 'lucide-react';
 import { api } from '../lib/api';
-import { type AppLanguage, useI18n } from '../lib/i18n';
+import { useI18n } from '../lib/i18n';
+import {
+  getPinAttemptMessage,
+  getPinAttemptStatus,
+  isInvalidPinError,
+  recordPinFailure,
+  recordPinSuccess,
+  usePinAttemptStatus,
+} from '../lib/pinAttemptLimiter';
 import { extractFriendlyErrorMessage, SoundFX } from '../lib/utils';
 import type { EmployeePublic, HotelBrandInfo, UserRole, VoucherRecord } from '../types';
 import type { PrintPayload } from './PrintSheet';
-import { DocumentLangSelector } from './ShellComponents';
 
 interface DailyExpenseModalProps {
   open: boolean;
@@ -26,7 +33,6 @@ function todayIso(): string {
 export const DailyExpenseModal: React.FC<DailyExpenseModalProps> = ({
   open,
   brand,
-  employees,
   currentUser,
   expenseCategories,
   onClose,
@@ -35,7 +41,6 @@ export const DailyExpenseModal: React.FC<DailyExpenseModalProps> = ({
   showAlert,
 }) => {
   const { t, lang } = useI18n();
-  const [docLang, setDocLang] = useState<AppLanguage>(lang);
   const [catChoice, setCatChoice] = useState<string>('__NEW__');
   const [newCatName, setNewCatName] = useState('');
   const [partyName, setPartyName] = useState('');
@@ -43,11 +48,10 @@ export const DailyExpenseModal: React.FC<DailyExpenseModalProps> = ({
   const [expDate, setExpDate] = useState(todayIso());
   const [note, setNote] = useState('');
   const [printVoucher, setPrintVoucher] = useState(true);
-  const [actorUser, setActorUser] = useState<string>(
-    currentUser.role === 'ADMIN' ? '__ADMIN__' : currentUser.name
-  );
   const [actorPin, setActorPin] = useState('');
   const [submitting, setSubmitting] = useState(false);
+  const activeActorKey = currentUser.role === 'ADMIN' ? '__ADMIN__' : currentUser.name;
+  const pinAttemptStatus = usePinAttemptStatus('verify', activeActorKey);
 
   const categories = useMemo(() => {
     const seen = new Set<string>();
@@ -63,12 +67,7 @@ export const DailyExpenseModal: React.FC<DailyExpenseModalProps> = ({
   }, [expenseCategories]);
 
   useEffect(() => {
-    setDocLang(lang);
-  }, [lang]);
-
-  useEffect(() => {
     if (!open) return;
-    setActorUser(currentUser.role === 'ADMIN' ? '__ADMIN__' : currentUser.name);
     setActorPin('');
     setExpDate(todayIso());
     if (categories.length > 0 && catChoice === '__NEW__' && !newCatName) {
@@ -76,7 +75,7 @@ export const DailyExpenseModal: React.FC<DailyExpenseModalProps> = ({
     } else if (categories.length === 0) {
       setCatChoice('__NEW__');
     }
-  }, [open, currentUser, categories, catChoice, newCatName]);
+  }, [open, categories, catChoice, newCatName]);
 
   if (!open) return null;
 
@@ -92,6 +91,11 @@ export const DailyExpenseModal: React.FC<DailyExpenseModalProps> = ({
       showAlert(t.notice, t.expAmountLabel, 'warn');
       return;
     }
+    const liveStatus = getPinAttemptStatus('verify', activeActorKey);
+    if (liveStatus.isDisabled) {
+      showAlert(t.rmAuthErrTitle, getPinAttemptMessage(liveStatus, lang), 'error');
+      return;
+    }
     if (!actorPin.trim()) {
       showAlert(t.notice, t.dailyExpPinLabel, 'warn');
       return;
@@ -99,11 +103,17 @@ export const DailyExpenseModal: React.FC<DailyExpenseModalProps> = ({
 
     setSubmitting(true);
     try {
-      const verified = await api.verifyActor(actorUser, actorPin.trim());
+      const verified = await api.verifyActor(activeActorKey, actorPin.trim());
       if (!verified.success || !verified.ticket) {
-        showAlert(t.rmAuthErrTitle, t.rmAuthErrMsg, 'error');
+        const nextStatus = recordPinFailure('verify', activeActorKey);
+        showAlert(
+          t.rmAuthErrTitle,
+          nextStatus.isDisabled ? getPinAttemptMessage(nextStatus, lang) : t.rmAuthErrMsg,
+          'error'
+        );
         return;
       }
+      recordPinSuccess('verify', activeActorKey);
 
       const finalParty = partyName.trim() || verified.actorName;
       const res: { voucher: VoucherRecord; expenseCategories: string[] } =
@@ -128,7 +138,7 @@ export const DailyExpenseModal: React.FC<DailyExpenseModalProps> = ({
       if (printVoucher) {
         onPrint({
           kind: 'voucher_receipt',
-          lang: docLang,
+          lang,
           brand,
           voucher: res.voucher,
         });
@@ -137,6 +147,13 @@ export const DailyExpenseModal: React.FC<DailyExpenseModalProps> = ({
       onClose();
       showAlert(t.saved, t.dailyExpSavedMsg, 'success');
     } catch (err) {
+      if (isInvalidPinError(err)) {
+        const nextStatus = recordPinFailure('verify', activeActorKey);
+        if (nextStatus.isDisabled) {
+          showAlert(t.rmAuthErrTitle, getPinAttemptMessage(nextStatus, lang), 'error');
+          return;
+        }
+      }
       showAlert(
         t.error,
         extractFriendlyErrorMessage(err, t.errGenericOp),
@@ -278,15 +295,6 @@ export const DailyExpenseModal: React.FC<DailyExpenseModalProps> = ({
               />
               <span>{t.dailyExpPrintVoucherCheck}</span>
             </label>
-            {printVoucher && (
-              <div className="pt-1">
-                <DocumentLangSelector
-                  value={docLang}
-                  onChange={setDocLang}
-                  compact
-                />
-              </div>
-            )}
           </div>
 
           {/* Mandatory PIN Verification Gate */}
@@ -296,37 +304,26 @@ export const DailyExpenseModal: React.FC<DailyExpenseModalProps> = ({
               <span>{t.dailyExpVerifyTitle}</span>
             </div>
 
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
-              <div>
-                <label className="block text-[11px] font-bold mb-1">
-                  {t.rmAccountLabel}
-                </label>
-                <select
-                  value={actorUser}
-                  onChange={(e) => setActorUser(e.target.value)}
-                  className="hotel-select w-full px-3 py-2 text-xs font-bold"
-                >
-                  <option value="__ADMIN__">{t.loginAdminLabel}</option>
-                  {employees.map((emp) => (
-                    <option key={emp.id || emp.name} value={emp.name}>
-                      {emp.name}
-                    </option>
-                  ))}
-                </select>
-              </div>
+            <div className="grid grid-cols-1 gap-2.5">
               <div>
                 <label className="block text-[11px] font-bold mb-1">
                   {t.dailyExpPinLabel} <span className="text-rose-600">*</span>
                 </label>
                 <input
                   type="password"
+                  disabled={pinAttemptStatus.isDisabled}
                   value={actorPin}
                   onChange={(e) => setActorPin(e.target.value)}
                   placeholder="••••••"
                   autoComplete="off"
-                  className="hotel-input w-full px-3 py-2 text-xs font-bold"
+                  className="hotel-input w-full px-3 py-2 text-xs font-bold disabled:opacity-55"
                 />
               </div>
+              {pinAttemptStatus.isDisabled && (
+                <p className="text-xs font-bold text-rose-600 dark:text-rose-400 mb-0">
+                  {getPinAttemptMessage(pinAttemptStatus, lang)}
+                </p>
+              )}
             </div>
           </div>
 
@@ -340,8 +337,8 @@ export const DailyExpenseModal: React.FC<DailyExpenseModalProps> = ({
             </button>
             <button
               type="submit"
-              disabled={submitting}
-              className="btn-grad-primary flex-1 px-5 min-h-[42px] text-xs font-extrabold"
+              disabled={submitting || pinAttemptStatus.isDisabled}
+              className="btn-grad-primary flex-1 px-5 min-h-[42px] text-xs font-extrabold disabled:opacity-55"
             >
               {printVoucher ? (
                 <>

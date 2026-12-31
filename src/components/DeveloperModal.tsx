@@ -2,6 +2,13 @@ import React, { useCallback, useEffect, useState } from 'react';
 import { KeyRound, ShieldAlert, ShieldCheck } from 'lucide-react';
 import { api, authHelpers } from '../lib/api';
 import { useI18n } from '../lib/i18n';
+import {
+  LICENSE_DURATION_OPTIONS,
+  computeLicenseExpiryDate,
+  isLicenseExpiredByDate,
+  isLifetimeLicense,
+  type LicenseDurationOption,
+} from '../lib/licenseDuration';
 import { extractFriendlyErrorMessage, SoundFX } from '../lib/utils';
 import type { AppStateResponse } from '../types';
 
@@ -32,6 +39,7 @@ export const DeveloperModal: React.FC<Props> = ({
   const [targetHotelName, setTargetHotelName] = useState(hotelName || '');
   const [verified, setVerified] = useState(false);
   const [expiryDate, setExpiryDate] = useState('');
+  const [selectedDuration, setSelectedDuration] = useState<LicenseDurationOption | null>(null);
   const [isActive, setIsActive] = useState(true);
   const [busy, setBusy] = useState(false);
 
@@ -49,8 +57,11 @@ export const DeveloperModal: React.FC<Props> = ({
           setVerified(true);
           setTargetHotelId(res.hotelId || hotelId || '');
           setTargetHotelName(res.hotelName || hotelName || '');
-          setExpiryDate(res.expiryDate || '');
-          setIsActive(res.isActive !== false);
+          const loadedExpiry = res.expiryDate || '';
+          const loadedActive = res.isActive !== false;
+          setExpiryDate(loadedExpiry);
+          setIsActive(loadedActive);
+          setSelectedDuration(isLifetimeLicense(loadedActive, loadedExpiry) ? 'lifetime' : null);
         }
       }
     } catch {
@@ -235,19 +246,16 @@ export const DeveloperModal: React.FC<Props> = ({
                   className={`px-2.5 py-0.5 rounded-md font-extrabold text-white ${
                     !isActive
                       ? 'bg-rose-600'
-                      : expiryDate &&
-                          !Number.isNaN(new Date(`${expiryDate}T23:59:59.999`).getTime()) &&
-                          Date.now() > new Date(`${expiryDate}T23:59:59.999`).getTime()
+                      : isLicenseExpiredByDate(expiryDate)
                         ? 'bg-amber-600'
                         : 'bg-emerald-600'
                   }`}
                 >
                   {!isActive
                     ? t.devStatusStopped
-                    : !expiryDate
-                      ? t.devStatusOpen
-                      : !Number.isNaN(new Date(`${expiryDate}T23:59:59.999`).getTime()) &&
-                          Date.now() > new Date(`${expiryDate}T23:59:59.999`).getTime()
+                    : isLifetimeLicense(isActive, expiryDate)
+                      ? `${t.devStatusOpen} ∞`
+                      : isLicenseExpiredByDate(expiryDate)
                         ? tf('devStatusExpired', { date: expiryDate })
                         : tf('devStatusActiveUntil', { date: expiryDate })}
                 </span>
@@ -264,6 +272,45 @@ export const DeveloperModal: React.FC<Props> = ({
               </label>
 
               <div>
+                <label className="block text-xs font-bold mb-1.5">
+                  {t.devDurationLabel}
+                </label>
+                <div className="grid grid-cols-3 sm:grid-cols-5 gap-1.5">
+                  {LICENSE_DURATION_OPTIONS.map((opt) => {
+                    const label =
+                      opt === '6m'
+                        ? t.devDuration6m
+                        : opt === '1y'
+                          ? t.devDuration1y
+                          : opt === '2y'
+                            ? t.devDuration2y
+                            : opt === '3y'
+                              ? t.devDuration3y
+                              : `${t.devDurationLifetime} ∞`;
+                    const isSelected = isActive && selectedDuration === opt;
+                    return (
+                      <button
+                        key={opt}
+                        type="button"
+                        onClick={() => {
+                          setIsActive(true);
+                          setSelectedDuration(opt);
+                          setExpiryDate(computeLicenseExpiryDate(opt));
+                        }}
+                        className={`px-2 py-2 rounded-lg text-[11px] font-bold border transition cursor-pointer ${
+                          isSelected
+                            ? 'bg-emerald-600 text-white border-emerald-600 shadow-xs'
+                            : 'bg-[var(--theme-surface-light)] text-[var(--theme-text-main)] border-[var(--theme-border-soft)] hover:border-emerald-500/60'
+                        }`}
+                      >
+                        {label}
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+
+              <div>
                 <div className="flex items-center justify-between gap-2 mb-1.5">
                   <label className="block text-xs font-bold">
                     {t.devExpiryOptionalLabel}
@@ -272,6 +319,7 @@ export const DeveloperModal: React.FC<Props> = ({
                     type="button"
                     onClick={() => {
                       setIsActive(true);
+                      setSelectedDuration('lifetime');
                       setExpiryDate('');
                     }}
                     className="text-[11px] font-bold text-emerald-600 dark:text-emerald-400 hover:underline cursor-pointer"
@@ -282,7 +330,11 @@ export const DeveloperModal: React.FC<Props> = ({
                 <input
                   type="date"
                   value={expiryDate}
-                  onChange={(e) => setExpiryDate(e.target.value)}
+                  onChange={(e) => {
+                    const nextVal = e.target.value;
+                    setExpiryDate(nextVal);
+                    setSelectedDuration(nextVal ? null : isActive ? 'lifetime' : null);
+                  }}
                   className="hotel-input w-full px-3.5 py-2.5 text-sm"
                 />
                 <p className="text-[11px] text-[var(--theme-text-muted)] mt-1 mb-0">

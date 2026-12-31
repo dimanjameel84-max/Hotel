@@ -54,6 +54,7 @@ import {
   OperationType,
   probeServerReachability,
   signInWithGoogle,
+  isAuthReadyConfirmed,
   signOutGoogle,
   waitForAuthReady,
 } from './firebase';
@@ -77,6 +78,7 @@ import {
 import {
   calcNightsBetweenDates,
   collectHotelUniquePhones,
+  compareRoomNumbers,
   computeStayPricing,
   convertLocalizedDigits,
   normalizeBedsFormula,
@@ -166,7 +168,8 @@ const ROOM_TYPES: RoomType[] = [
   'VIP',
 ];
 
-const SESSION_TTL_MS = 6 * 60 * 60 * 1000;
+const SESSION_TTL_MS = 30 * 24 * 60 * 60 * 1000;
+const STAFF_AUTH_CACHE_TTL_MS = 60 * 1000;
 const TICKET_TTL_MS = 10 * 60 * 1000;
 const INITIAL_TRIAL_DAYS = 15;
 const SYSTEM_DEVELOPER_EMAIL = 'agreenday83@gmail.com';
@@ -189,6 +192,7 @@ interface HotelSession {
   role: UserRole;
   name: string;
   expiresAt: number;
+  rememberBrowser?: boolean;
 }
 
 interface ActorTicket {
@@ -340,6 +344,8 @@ const HOTEL_ID_STORAGE_KEY = 'rtm_active_hotel_id';
 let activeSession: HotelSession | null = null;
 const actorTickets = new Map<string, ActorTicket>();
 const mediaCache = new Map<string, string>();
+const inFlightMediaReads = new Map<string, Promise<string>>();
+let lastAuthCacheFingerprint = '';
 let sessionExpiredHandler: (() => void) | null = null;
 let cachedHotelId = '';
 let cachedOwnerUid = '';
@@ -481,6 +487,10 @@ export function clearActiveSessionToken() {
   clearPersistedSessionMeta();
   actorTickets.clear();
   mediaCache.clear();
+  inFlightMediaReads.clear();
+  staffAuthCache.clear();
+  staffAuthInFlight.clear();
+  lastAuthCacheFingerprint = '';
   cachedHotelId = '';
   cachedOwnerUid = '';
   cachedLicenseActive = true;
@@ -499,8 +509,79 @@ function setActiveSession(sess: HotelSession): void {
       role: sess.role,
       name: sess.name,
       expiresAt: sess.expiresAt,
+      remember: sess.rememberBrowser === true,
     });
   }
+}
+
+const staffAuthCache = new Map<string, { authorized: boolean; expiresAt: number }>();
+const staffAuthInFlight = new Map<string, Promise<boolean>>();
+
+async function checkStaffAuthorizationInternal(
+  hotelId: string,
+  userUid: string
+): Promise<{ authorized: boolean; networkError: boolean }> {
+  let sawNetworkError = false;
+  let checkedPublicDoc = false;
+  const isNetworkLikeError = (err: unknown): boolean => {
+    const code = String((err as { code?: string })?.code || '').toLowerCase();
+    const msg = String(err instanceof Error ? err.message : err || '').toLowerCase();
+    if (code === 'permission-denied' || msg.includes('permission-denied') || msg.includes('permission_denied')) {
+      return false;
+    }
+    return (
+      isBrowserOffline() ||
+      code === 'unavailable' ||
+      code === 'deadline-exceeded' ||
+      msg.includes('offline') ||
+      msg.includes('network') ||
+      msg.includes('unavailable') ||
+      msg.includes('failed to fetch')
+    );
+  };
+
+  if (hotelId === userUid) {
+    checkedPublicDoc = true;
+    try {
+      const pub = await readHotelPublicDoc(hotelId);
+      if (pub?.isSetup && pub.ownerUid === userUid) {
+        return { authorized: true, networkError: false };
+      }
+    } catch (err) {
+      if (isNetworkLikeError(err)) sawNetworkError = true;
+    }
+  }
+
+  try {
+    const rootSnap = await getDoc(hotelRootRef(hotelId));
+    if (rootSnap.exists() && rootSnap.data().ownerUid === userUid) {
+      return { authorized: true, networkError: false };
+    }
+  } catch (err) {
+    if (isNetworkLikeError(err)) sawNetworkError = true;
+  }
+
+  try {
+    const staffSnap = await getDoc(hotelStaffRef(hotelId, userUid));
+    if (staffSnap.exists()) {
+      return { authorized: true, networkError: false };
+    }
+  } catch (err) {
+    if (isNetworkLikeError(err)) sawNetworkError = true;
+  }
+
+  if (!checkedPublicDoc) {
+    try {
+      const pub = await readHotelPublicDoc(hotelId);
+      if (pub?.isSetup && pub.ownerUid === userUid) {
+        return { authorized: true, networkError: false };
+      }
+    } catch (err) {
+      if (isNetworkLikeError(err)) sawNetworkError = true;
+    }
+  }
+
+  return { authorized: false, networkError: sawNetworkError };
 }
 
 export async function tryRestoreSession(): Promise<{
@@ -508,20 +589,56 @@ export async function tryRestoreSession(): Promise<{
   role?: UserRole;
   name?: string;
   hotelId?: string;
+  email?: string;
   token?: string;
 }> {
   const meta = loadPersistedSessionMeta();
   if (!meta) return { restored: false };
+  const urlHotelId = readHotelIdFromUrl();
+  if (urlHotelId && urlHotelId !== meta.hotelId) {
+    return { restored: false };
+  }
   const user = await waitForAuthReady();
-  if (!user || !user.emailVerified || user.uid !== meta.uid) {
+  if (!user) {
+    // Only clear stored session when Firebase Auth definitively confirmed sign-out.
+    if (isAuthReadyConfirmed()) {
+      clearPersistedSessionMeta();
+    }
+    return { restored: false };
+  }
+  if (!user.emailVerified || user.uid !== meta.uid) {
     clearPersistedSessionMeta();
     return { restored: false };
   }
-  const authorized = await isCurrentUserAuthorizedStaff(meta.hotelId).catch(() => false);
-  if (!authorized) {
+
+  const cacheKey = `${user.uid}:${meta.hotelId}`;
+  const cachedAuth = staffAuthCache.get(cacheKey);
+  let authorized = false;
+  let networkError = false;
+  if (cachedAuth && Date.now() < cachedAuth.expiresAt) {
+    authorized = cachedAuth.authorized;
+  } else if (isBrowserOffline()) {
+    networkError = true;
+  } else {
+    const res = await checkStaffAuthorizationInternal(meta.hotelId, user.uid).catch(() => ({
+      authorized: false,
+      networkError: true,
+    }));
+    authorized = res.authorized;
+    networkError = res.networkError;
+    if (!networkError) {
+      staffAuthCache.set(cacheKey, {
+        authorized,
+        expiresAt: Date.now() + STAFF_AUTH_CACHE_TTL_MS,
+      });
+    }
+  }
+
+  if (!authorized && !networkError) {
     clearPersistedSessionMeta();
     return { restored: false };
   }
+
   const token = generateSafeId('sess');
   activeSession = {
     token,
@@ -529,6 +646,7 @@ export async function tryRestoreSession(): Promise<{
     role: meta.role,
     name: meta.name,
     expiresAt: Date.now() + SESSION_TTL_MS,
+    rememberBrowser: meta.remember === true,
   };
   savePersistedSessionMeta({
     uid: user.uid,
@@ -536,12 +654,14 @@ export async function tryRestoreSession(): Promise<{
     role: meta.role,
     name: meta.name,
     expiresAt: activeSession.expiresAt,
+    remember: activeSession.rememberBrowser,
   });
   return {
     restored: true,
     role: meta.role,
     name: meta.name,
     hotelId: meta.hotelId,
+    email: user.email || '',
     token,
   };
 }
@@ -646,6 +766,7 @@ function requireHotelSession(): HotelSession {
     role: activeSession.role,
     name: activeSession.name,
     expiresAt: activeSession.expiresAt,
+    remember: activeSession.rememberBrowser === true,
   });
   return activeSession;
 }
@@ -746,27 +867,37 @@ async function resolveMediaRef(refOrUrl: string, hotelId: string): Promise<strin
   const cached = mediaCache.get(cacheKey);
   if (cached) return cached;
 
-  const persisted = await getPersistedPublicMedia(cacheKey);
-  if (persisted) {
-    setMediaCacheEntry(cacheKey, persisted);
-    return persisted;
-  }
+  const pending = inFlightMediaReads.get(cacheKey);
+  if (pending) return pending;
 
-  try {
-    const snap = await getDoc(hotelSubDocRef(hotelId, 'hotel_media', mediaId));
-    if (!snap.exists()) return '';
-    const snapData = snap.data();
-    const dataUrl = String(snapData.dataUrl || '');
-    if (dataUrl) {
-      setMediaCacheEntry(cacheKey, dataUrl);
-      if (snapData.scope === 'public') {
-        void setPersistedPublicMedia(cacheKey, dataUrl);
-      }
+  const task = (async (): Promise<string> => {
+    const persisted = await getPersistedPublicMedia(cacheKey);
+    if (persisted) {
+      setMediaCacheEntry(cacheKey, persisted);
+      return persisted;
     }
-    return dataUrl;
-  } catch {
-    return '';
-  }
+
+    try {
+      const snap = await getDoc(hotelSubDocRef(hotelId, 'hotel_media', mediaId));
+      if (!snap.exists()) return '';
+      const snapData = snap.data();
+      const dataUrl = String(snapData.dataUrl || '');
+      if (dataUrl) {
+        setMediaCacheEntry(cacheKey, dataUrl);
+        if (snapData.scope === 'public') {
+          void setPersistedPublicMedia(cacheKey, dataUrl);
+        }
+      }
+      return dataUrl;
+    } catch {
+      return '';
+    } finally {
+      inFlightMediaReads.delete(cacheKey);
+    }
+  })();
+
+  inFlightMediaReads.set(cacheKey, task);
+  return task;
 }
 
 async function persistMediaRefList(
@@ -815,21 +946,28 @@ async function ensureUserProfile(uid: string, email: string, displayName: string
     const ref = doc(db, 'users', uid);
     const snap = await getDoc(ref);
     const exactEmail = String(email || '').trim().slice(0, 160);
+    const nextDisplayName = cleanText(displayName || exactEmail, 120);
     if (!snap.exists()) {
       await setDoc(ref, {
         uid,
         email: exactEmail,
-        displayName: cleanText(displayName || exactEmail, 120),
+        displayName: nextDisplayName,
         hotelId: '',
         createdAt: serverTimestamp(),
         updatedAt: serverTimestamp(),
       });
     } else {
-      await updateDoc(ref, {
-        email: exactEmail,
-        displayName: cleanText(displayName || exactEmail, 120),
-        updatedAt: serverTimestamp(),
-      });
+      const existing = snap.data() as { email?: string; displayName?: string };
+      if (
+        String(existing.email || '') !== exactEmail ||
+        String(existing.displayName || '') !== nextDisplayName
+      ) {
+        await updateDoc(ref, {
+          email: exactEmail,
+          displayName: nextDisplayName,
+          updatedAt: serverTimestamp(),
+        });
+      }
     }
   } catch (err) {
     handleFirestoreError(err, OperationType.WRITE, path);
@@ -928,6 +1066,8 @@ export async function ensureGoogleSignedIn(): Promise<{
     throw new Error('يجب أن يكون حساب Google موثّق البريد الإلكتروني.');
   }
   await ensureUserProfile(user.uid, user.email || '', user.displayName || '');
+  staffAuthCache.clear();
+  staffAuthInFlight.clear();
   return {
     uid: user.uid,
     email: user.email || '',
@@ -991,37 +1131,33 @@ export async function isCurrentUserAuthorizedStaff(providedHotelId?: string): Pr
   const hotelId = await resolveActiveHotelId(providedHotelId);
   if (!hotelId) return false;
 
-  if (hotelId === user.uid) {
-    try {
-      const pub = await readHotelPublicDoc(hotelId);
-      if (pub?.isSetup && pub.ownerUid === user.uid) return true;
-    } catch {
-      // ignore
-    }
+  const cacheKey = `${user.uid}:${hotelId}`;
+  const cached = staffAuthCache.get(cacheKey);
+  if (cached && Date.now() < cached.expiresAt) {
+    return cached.authorized;
   }
 
-  try {
-    const rootSnap = await getDoc(hotelRootRef(hotelId));
-    if (rootSnap.exists() && rootSnap.data().ownerUid === user.uid) return true;
-  } catch {
-    // ignore
+  const existing = staffAuthInFlight.get(cacheKey);
+  if (existing) {
+    return existing;
   }
 
-  try {
-    const staffSnap = await getDoc(hotelStaffRef(hotelId, user.uid));
-    if (staffSnap.exists()) return true;
-  } catch {
-    // ignore
-  }
+  const pending = checkStaffAuthorizationInternal(hotelId, user.uid)
+    .then(({ authorized, networkError }) => {
+      if (!networkError) {
+        staffAuthCache.set(cacheKey, {
+          authorized,
+          expiresAt: Date.now() + STAFF_AUTH_CACHE_TTL_MS,
+        });
+      }
+      return authorized;
+    })
+    .finally(() => {
+      staffAuthInFlight.delete(cacheKey);
+    });
 
-  try {
-    const pub = await readHotelPublicDoc(hotelId);
-    if (pub?.isSetup && pub.ownerUid === user.uid) return true;
-  } catch {
-    // ignore
-  }
-
-  return false;
+  staffAuthInFlight.set(cacheKey, pending);
+  return pending;
 }
 
 /* ==================== Firestore Readers ==================== */
@@ -1561,17 +1697,14 @@ async function buildResolvedBrand(pub: HotelPublicDoc, hotelId: string) {
   ]);
 
   const effectiveLogo =
-    !resolvedLogo ||
-    resolvedLogo === '/pwa-192x192.png' ||
-    resolvedLogo === 'https://i.imgur.com/vunp4Ja.jpeg'
+    !resolvedLogo || resolvedLogo === '/pwa-192x192.png'
       ? PROGRAM_ICON_URL
       : resolvedLogo;
 
   const hasCustomLogo = Boolean(
     effectiveLogo &&
       effectiveLogo !== PROGRAM_ICON_URL &&
-      effectiveLogo !== '/pwa-192x192.png' &&
-      effectiveLogo !== 'https://i.imgur.com/vunp4Ja.jpeg'
+      effectiveLogo !== '/pwa-192x192.png'
   );
 
   return {
@@ -1667,12 +1800,14 @@ async function composeAppStateFromDocs(params: {
   }
 
   const isAdmin = sess.role === 'ADMIN';
-  const resolvedRooms: RoomData[] = await Promise.all(
-    roomDocs.map(async (r) => {
-      const imgs = await resolveMediaList(r.images || [], hotelId);
-      return mapRoomDocToRoomData(r, imgs);
-    })
-  );
+  const resolvedRooms: RoomData[] = (
+    await Promise.all(
+      roomDocs.map(async (r) => {
+        const imgs = await resolveMediaList(r.images || [], hotelId);
+        return mapRoomDocToRoomData(r, imgs);
+      })
+    )
+  ).sort((a, b) => compareRoomNumbers(a.number, b.number) || a.rowIndex - b.rowIndex);
 
   const expenses: ExpenseRecord[] = expenseDocs.map((x) => ({
     id: x.id,
@@ -1744,7 +1879,7 @@ async function composeAppStateFromDocs(params: {
 
   if (!isBrowserOffline() && !fromCache) {
     void cacheHotelAppState(hotelId, stateResult);
-    void saveOfflineAuthCache(hotelId, {
+    const nextAuthPayload = {
       adminPasswordHash: priv.adminPasswordHash || '',
       employees: empDocs.map((e) => ({
         id: e.id,
@@ -1753,8 +1888,15 @@ async function composeAppStateFromDocs(params: {
         salary: Number(e.salary || 0),
         accessRole: normalizeEmployeeAccessRole(e.accessRole) || 'full',
       })),
-      updatedAt: Date.now(),
-    });
+    };
+    const nextAuthFp = `${hotelId}::${JSON.stringify(nextAuthPayload)}`;
+    if (nextAuthFp !== lastAuthCacheFingerprint) {
+      lastAuthCacheFingerprint = nextAuthFp;
+      void saveOfflineAuthCache(hotelId, {
+        ...nextAuthPayload,
+        updatedAt: Date.now(),
+      });
+    }
     void markServerReachable();
   }
 
@@ -2166,7 +2308,11 @@ export const firestoreApi = {
       const snap = await getDocs(q);
       const docs = snap.docs
         .map((d) => d.data() as PublicRoomData & { rowIndex?: number })
-        .sort((a, b) => Number(a.rowIndex || 0) - Number(b.rowIndex || 0));
+        .sort(
+          (a, b) =>
+            compareRoomNumbers(a.number, b.number) ||
+            Number(a.rowIndex || 0) - Number(b.rowIndex || 0)
+        );
 
       publicRooms = await Promise.all(
         docs.map(async (r) => ({
@@ -2344,7 +2490,8 @@ export const firestoreApi = {
 
   async login(
     name: string,
-    pass: string
+    pass: string,
+    rememberBrowser = false
   ): Promise<{
     success: boolean;
     expired?: boolean;
@@ -2400,6 +2547,7 @@ export const firestoreApi = {
         role: 'ADMIN',
         name: 'Admin',
         expiresAt: Date.now() + SESSION_TTL_MS,
+        rememberBrowser: rememberBrowser === true,
       });
       return { success: true, token, role: 'ADMIN', name: 'Admin' };
     }
@@ -2417,6 +2565,7 @@ export const firestoreApi = {
       role: 'EMP',
       name: emp.name,
       expiresAt: Date.now() + SESSION_TTL_MS,
+      rememberBrowser: rememberBrowser === true,
     });
     return { success: true, token, role: 'EMP', name: emp.name };
   },
@@ -2524,6 +2673,7 @@ export const firestoreApi = {
         role: 'ADMIN',
         name: 'Admin',
         expiresAt: Date.now() + SESSION_TTL_MS,
+        rememberBrowser: sess.rememberBrowser === true,
       });
       return {
         success: true,
@@ -2588,6 +2738,7 @@ export const firestoreApi = {
       role: 'ADMIN',
       name: 'Admin',
       expiresAt: Date.now() + SESSION_TTL_MS,
+      rememberBrowser: sess.rememberBrowser === true,
     });
 
     return {
@@ -5628,7 +5779,7 @@ export const firestoreApi = {
       });
     }
 
-    rooms.sort((a, b) => a.number.localeCompare(b.number, undefined, { numeric: true }));
+    rooms.sort((a, b) => compareRoomNumbers(a.number, b.number));
     return { companyName, checkoutDay, rooms };
   },
 
@@ -5863,9 +6014,7 @@ export const firestoreApi = {
     const taxAmount = profitBeforeTax > 0 ? Math.round((profitBeforeTax * taxPercent) / 100) : 0;
     const netProfit = profitBeforeTax - taxAmount;
 
-    const rooms = Object.values(stats).sort((a, b) =>
-      a.room.localeCompare(b.room, undefined, { numeric: true })
-    );
+    const rooms = Object.values(stats).sort((a, b) => compareRoomNumbers(a.room, b.room));
 
     const employees = Object.values(empStats)
       .map((e) => ({
@@ -6610,7 +6759,9 @@ export const firestoreApi = {
         }
 
         const sorted = [...publicRoomDocs].sort(
-          (a, b) => Number(a.rowIndex || 0) - Number(b.rowIndex || 0)
+          (a, b) =>
+            compareRoomNumbers(a.number, b.number) ||
+            Number(a.rowIndex || 0) - Number(b.rowIndex || 0)
         );
         const rooms: PublicRoomData[] = await Promise.all(
           sorted.map(async (r) => ({

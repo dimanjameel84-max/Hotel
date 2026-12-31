@@ -1,11 +1,9 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { CalendarDays, Check, Coins, Printer, Share2, Trash2, Users, X } from 'lucide-react';
-import { type AppLanguage, getI18nForLang, useI18n } from '../lib/i18n';
-import { captureElementToPngAndShare } from '../lib/utils';
+import React, { useEffect, useMemo, useState } from 'react';
+import { CalendarDays, Check, Coins, FileOutput, Trash2, Users, X } from 'lucide-react';
+import { getI18nForLang, useI18n } from '../lib/i18n';
 import type { EmployeePublic, HotelBrandInfo, HrEntry, HrEntryKind } from '../types';
 import { ComparisonBarChart } from './FinancialCharts';
-import { type PrintPayload, UnifiedPrintHeader } from './PrintSheet';
-import { DocumentLangSelector } from './ShellComponents';
+import type { PrintPayload } from './PrintSheet';
 
 interface StaffHrModalProps {
   open: boolean;
@@ -28,6 +26,8 @@ interface StaffHrModalProps {
   }) => Promise<boolean>;
   onDeleteHrEntry: (entryId: string) => Promise<void>;
   onPrint: (payload: PrintPayload) => void;
+  onExport?: (payload: PrintPayload) => void;
+  onShare?: (payload: PrintPayload, opts?: { fileName?: string; whatsappPhone?: string }) => void;
   showAlert: (title: string, msg: string, tone: 'info' | 'success' | 'warn' | 'error') => void;
 }
 
@@ -55,10 +55,12 @@ export const StaffHrModal: React.FC<StaffHrModalProps> = ({
   onAddHrEntry,
   onDeleteHrEntry,
   onPrint,
+  onExport,
+  onShare: _onShare,
   showAlert,
 }) => {
   const { t, tf, lang } = useI18n();
-  const [docLang, setDocLang] = useState<AppLanguage>(lang);
+  const docLang = lang;
   const [salaryDrafts, setSalaryDrafts] = useState<Record<string, string>>({});
   const [actionTab, setActionTab] = useState<HrEntryKind>('advance');
   const [selectedEmp, setSelectedEmp] = useState<string>('');
@@ -68,11 +70,6 @@ export const StaffHrModal: React.FC<StaffHrModalProps> = ({
   const [leaveTo, setLeaveTo] = useState(todayIso());
   const [leaveDays, setLeaveDays] = useState('1');
   const [note, setNote] = useState('');
-  const captureRef = useRef<HTMLDivElement>(null);
-
-  useEffect(() => {
-    setDocLang(lang);
-  }, [lang]);
 
   const docI18n = getI18nForLang(docLang);
 
@@ -207,85 +204,32 @@ export const StaffHrModal: React.FC<StaffHrModalProps> = ({
           </button>
         </div>
 
-        {/* Bilingual Print & Share Toolbar */}
-        <div className="px-4 sm:px-5 py-2.5 border-b border-[var(--theme-border-soft)] bg-[var(--theme-surface-light)] flex flex-wrap items-center justify-between gap-2">
-          <DocumentLangSelector value={docLang} onChange={setDocLang} compact />
+        {/* Print & Share Toolbar */}
+        <div className="px-4 sm:px-5 py-2.5 border-b border-[var(--theme-border-soft)] bg-[var(--theme-surface-light)] flex flex-wrap items-center justify-end gap-2">
           <div className="flex items-center gap-2">
             <button
               type="button"
-              onClick={() =>
-                onPrint({
+              onClick={() => {
+                const payload: PrintPayload = {
                   kind: 'hr_report',
                   lang: docLang,
                   brand,
+                  whatsappPhone: brand.hotelPhone,
+                  fileName: `staff-payroll-hr-${todayIso()}.png`,
                   employees,
                   hrEntries,
                   totalSalaries: kpis.totalSalaries,
                   totalAdvances: kpis.totalAdvances,
                   totalLeaveDays: kpis.totalLeaveDays,
-                })
-              }
-              className="btn-grad-secondary px-3.5 py-2 text-xs min-h-[36px] whitespace-nowrap"
-            >
-              <Printer className="w-3.5 h-3.5" />
-              <span>{t.print}</span>
-            </button>
-            <button
-              type="button"
-              onClick={async () => {
-                const ok = await captureElementToPngAndShare(
-                  captureRef.current,
-                  `staff-payroll-hr-${todayIso()}.png`,
-                  brand.hotelPhone,
-                  {
-                    brand,
-                    lang: docLang,
-                    logoOnly: true,
-                    title: docI18n.t.printHrHeader,
-                    subtitle: employees.map((e) => e.name).join(' · '),
-                    summaryBoxes: [
-                      {
-                        label: docI18n.t.hrTotalSalariesKpi,
-                        value: `${kpis.totalSalaries.toLocaleString()} ${docI18n.t.currencyIqd}`,
-                      },
-                      {
-                        label: docI18n.t.hrTotalAdvancesKpi,
-                        value: `${kpis.totalAdvances.toLocaleString()} ${docI18n.t.currencyIqd}`,
-                      },
-                      {
-                        label: docI18n.t.hrTotalLeavesKpi,
-                        value: String(kpis.totalLeaveDays),
-                      },
-                    ],
-                    headers: [
-                      docI18n.t.hrSelectEmpLabel,
-                      docI18n.t.hrColSalary,
-                      docI18n.t.hrColAdvances,
-                      docI18n.t.hrColLeaves,
-                    ],
-                    rows: employees.map((emp) => {
-                      const stats = empStatsMap.get(emp.name) || { advances: 0, leaveDays: 0 };
-                      return [
-                        emp.name,
-                        `${Math.round(Number(emp.salary || 0)).toLocaleString()} ${docI18n.t.currencyIqd}`,
-                        `${stats.advances.toLocaleString()} ${docI18n.t.currencyIqd}`,
-                        String(stats.leaveDays),
-                      ];
-                    }),
-                    footerRow: [
-                      docI18n.t.printGrandTotalLabel,
-                      `${kpis.totalSalaries.toLocaleString()} ${docI18n.t.currencyIqd}`,
-                      `${kpis.totalAdvances.toLocaleString()} ${docI18n.t.currencyIqd}`,
-                      String(kpis.totalLeaveDays),
-                    ],
-                  }
-                );
-                if (!ok) showAlert(t.error, t.errGenericOp, 'error');
+                };
+                (onExport || onPrint)(payload);
               }}
-              className="btn-grad-success px-3.5 py-2 text-xs min-h-[36px] whitespace-nowrap"
+              aria-label={t.exportPreviewBtn}
+              title={t.exportPreviewBtn}
+              className="btn-grad-primary px-3.5 py-2 min-h-[36px] text-xs whitespace-nowrap inline-flex items-center justify-center gap-1.5"
             >
-              <Share2 className="w-3.5 h-3.5" />
-              <span>{t.adminSharePngBtn}</span>
+              <FileOutput className="w-3.5 h-3.5 shrink-0" />
+              <span>{t.exportPreviewBtn}</span>
             </button>
           </div>
         </div>
@@ -665,87 +609,6 @@ export const StaffHrModal: React.FC<StaffHrModalProps> = ({
         </div>
       </div>
 
-      {/* Off-screen PNG Capture Card */}
-      <div className="fixed -left-[9999px] top-0 pointer-events-none" aria-hidden="true">
-        <div ref={captureRef} dir={docI18n.dir} lang={docLang} className="report-capture-card space-y-3">
-          <UnifiedPrintHeader
-            lang={docLang}
-            brand={brand}
-            title={docI18n.t.printHrHeader}
-            subtitle={employees.map((e) => e.name).join(' · ')}
-            compact
-            logoOnly
-          />
-          <div className="grid grid-cols-3 gap-2 text-center text-xs">
-            <div className="border border-blue-300 rounded-lg p-2 bg-blue-50 text-blue-900">
-              <div className="font-bold">{docI18n.t.hrTotalSalariesKpi}</div>
-              <div className="font-extrabold tabular-nums mt-0.5">
-                {kpis.totalSalaries.toLocaleString()} {docI18n.t.currencyIqd}
-              </div>
-            </div>
-            <div className="border border-amber-300 rounded-lg p-2 bg-amber-50 text-amber-900">
-              <div className="font-bold">{docI18n.t.hrTotalAdvancesKpi}</div>
-              <div className="font-extrabold tabular-nums mt-0.5">
-                {kpis.totalAdvances.toLocaleString()} {docI18n.t.currencyIqd}
-              </div>
-            </div>
-            <div className="border border-sky-300 rounded-lg p-2 bg-sky-50 text-sky-900">
-              <div className="font-bold">{docI18n.t.hrTotalLeavesKpi}</div>
-              <div className="font-extrabold tabular-nums mt-0.5">{kpis.totalLeaveDays}</div>
-            </div>
-          </div>
-
-          {employees.length > 0 && (
-            <ComparisonBarChart
-              title={docI18n.t.chartPayrollAdvancesTitle}
-              primaryLegend={docI18n.t.hrColSalary}
-              secondaryLegend={docI18n.t.hrColAdvances}
-              items={employees.map((emp) => {
-                const stats = empStatsMap.get(emp.name) || { advances: 0, leaveDays: 0 };
-                return {
-                  label: emp.name,
-                  value: Math.round(Number(emp.salary || 0)),
-                  secondaryValue: stats.advances,
-                  color: '#2563eb',
-                  secondaryColor: '#f59e0b',
-                };
-              })}
-              currencySuffix={docI18n.t.currencyIqd}
-              printMode
-            />
-          )}
-
-          <table className="w-full border-collapse text-xs text-center">
-            <thead>
-              <tr className="bg-slate-900 text-white">
-                <th className="p-2 border border-slate-900 text-start">
-                  {docI18n.t.hrSelectEmpLabel}
-                </th>
-                <th className="p-2 border border-slate-900">{docI18n.t.hrColSalary}</th>
-                <th className="p-2 border border-slate-900">{docI18n.t.hrColAdvances}</th>
-                <th className="p-2 border border-slate-900">{docI18n.t.hrColLeaves}</th>
-              </tr>
-            </thead>
-            <tbody>
-              {employees.map((emp) => {
-                const stats = empStatsMap.get(emp.name) || { advances: 0, leaveDays: 0 };
-                return (
-                  <tr key={emp.id || emp.name}>
-                    <td className="p-2 border border-slate-300 text-start font-bold">{emp.name}</td>
-                    <td className="p-2 border border-slate-300 tabular-nums font-bold">
-                      {Math.round(Number(emp.salary || 0)).toLocaleString()} {docI18n.t.currencyIqd}
-                    </td>
-                    <td className="p-2 border border-slate-300 tabular-nums font-bold text-amber-800">
-                      {stats.advances.toLocaleString()} {docI18n.t.currencyIqd}
-                    </td>
-                    <td className="p-2 border border-slate-300 tabular-nums">{stats.leaveDays}</td>
-                  </tr>
-                );
-              })}
-            </tbody>
-          </table>
-        </div>
-      </div>
     </div>
   );
 };

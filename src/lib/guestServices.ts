@@ -155,12 +155,17 @@ function mapServiceRequestDoc(id: string, data: Record<string, unknown>): Servic
   };
 }
 
+const ownerUidCache = new Map<string, string>();
+
 async function resolveOwnerUid(hotelId: string): Promise<string> {
+  const cached = ownerUidCache.get(hotelId);
+  if (cached) return cached;
   const path = `hotels/${hotelId}`;
   try {
     const rootSnap = await getDoc(doc(db, 'hotels', hotelId));
-    if (!rootSnap.exists()) return hotelId;
-    return String(rootSnap.data()?.ownerUid || hotelId);
+    const resolved = !rootSnap.exists() ? hotelId : String(rootSnap.data()?.ownerUid || hotelId);
+    ownerUidCache.set(hotelId, resolved);
+    return resolved;
   } catch (err) {
     handleFirestoreError(err, OperationType.GET, path);
   }

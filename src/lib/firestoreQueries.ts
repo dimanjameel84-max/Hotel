@@ -92,7 +92,7 @@ export async function fetchOrderedPage<T>(
   const fallbackConstraints: QueryConstraint[] = [
     where('ownerUid', '==', opts.ownerUid),
     ...filters,
-    limit(Math.max(opts.pageSize, 500)),
+    limit(Math.min(Math.max(opts.pageSize * 2, 100), 300)),
   ];
   const snap = await getDocs(query(colRef, ...fallbackConstraints));
   const rawDocs = snap.docs.map((d) => d.data());
@@ -144,7 +144,7 @@ export function subscribeOrderedCollection<T>(
     const fallbackConstraints: QueryConstraint[] = [
       where('ownerUid', '==', opts.ownerUid),
       ...filters,
-      limit(Math.max(opts.pageSize, 500)),
+      limit(Math.min(Math.max(opts.pageSize * 2, 100), 300)),
     ];
     activeUnsub = onSnapshot(
       query(colRef, ...fallbackConstraints),

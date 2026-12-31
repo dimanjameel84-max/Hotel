@@ -1,5 +1,5 @@
 import { getApp, getApps } from 'firebase/app';
-import { getDownloadURL, getStorage, ref, uploadString, type FirebaseStorage } from 'firebase/storage';
+import type { FirebaseStorage } from 'firebase/storage';
 import { isFirebaseConfigured } from './firebase';
 
 let storageInstance: FirebaseStorage | null = null;
@@ -13,18 +13,14 @@ const STORAGE_MIME_EXT: Record<string, string> = {
   'image/gif': 'gif',
 };
 
-function getStorageSafe(): FirebaseStorage | null {
-  if (!isFirebaseConfigured || storageUnavailableForSession) return null;
-  if (storageInstance) return storageInstance;
+function canAttemptStorage(): boolean {
+  if (!isFirebaseConfigured || storageUnavailableForSession) return false;
   try {
-    if (!getApps().length) return null;
-    const app = getApp();
-    if (!app.options.storageBucket) return null;
-    storageInstance = getStorage(app);
-    return storageInstance;
+    if (!getApps().length) return false;
+    return Boolean(getApp().options.storageBucket);
   } catch {
     storageUnavailableForSession = true;
-    return null;
+    return false;
   }
 }
 
@@ -44,8 +40,7 @@ export async function tryUploadDataUrlToStorage(params: {
   scope: 'public' | 'private';
   dataUrl: string;
 }): Promise<string | null> {
-  const storage = getStorageSafe();
-  if (!storage) return null;
+  if (!canAttemptStorage()) return null;
 
   const match = params.dataUrl.match(/^data:(image\/(?:png|jpeg|jpg|webp|gif));base64,/i);
   if (!match) return null;
@@ -53,9 +48,13 @@ export async function tryUploadDataUrlToStorage(params: {
   const mime = match[1].toLowerCase();
   const ext = STORAGE_MIME_EXT[mime] || 'jpg';
   const objectPath = `hotels/${params.hotelId}/media/${params.scope}/${params.mediaId}.${ext}`;
-  const storageRef = ref(storage, objectPath);
 
   try {
+    const { getDownloadURL, getStorage, ref, uploadString } = await import('firebase/storage');
+    if (!storageInstance) {
+      storageInstance = getStorage(getApp());
+    }
+    const storageRef = ref(storageInstance, objectPath);
     await uploadString(storageRef, params.dataUrl, 'data_url', {
       contentType: mime,
       cacheControl: params.scope === 'public' ? 'public, max-age=31536000, immutable' : 'private, max-age=3600',

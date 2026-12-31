@@ -1,38 +1,46 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { lazy, Suspense, useEffect, useMemo, useRef, useState } from 'react';
 import {
   BarChart3,
+  Bookmark,
   Calculator,
   Check,
+  Clock,
   Compass,
   Copy,
   Database,
+  DoorOpen,
   Download,
   Eye,
   EyeOff,
+  FileOutput,
   FileSpreadsheet,
+  Layers,
   LayoutGrid,
   Link2,
   MapPin,
+  Pencil,
   Phone,
-  Printer,
   QrCode,
   Receipt,
   RotateCcw,
   ScrollText,
   Search,
-  Share2,
   ShieldCheck,
+  Sparkles,
   Trash2,
+  UserCheck,
   Users,
   Wallet,
   Wand2,
+  Wrench,
   X,
 } from 'lucide-react';
 import { api, setAuthToken } from '../lib/api';
-import { type AppLanguage, getI18nForLang, useI18n } from '../lib/i18n';
+import { getI18nForLang, useI18n } from '../lib/i18n';
+import { isLicenseExpiredByDate, isLifetimeLicense } from '../lib/licenseDuration';
 import {
-  captureElementToPngAndShare,
   compareFloors,
+  compareRoomNumbers,
   fileToBase64,
   FLOOR_PRESETS,
   formatFloorLabel,
@@ -44,6 +52,7 @@ import {
   normalizeBedsFormula,
   normalizeFloorValue,
   normalizeMapUrl,
+  predictNextRoomNumber,
   PROGRAM_ICON_URL,
   SoundFX,
 } from '../lib/utils';
@@ -58,21 +67,29 @@ import type {
   RoomType,
   VoucherRecord,
 } from '../types';
-import { AdminFirebaseDataModal } from './AdminFirebaseDataModal';
-import { ExpensesModal } from './ExpensesModal';
 import {
   CHART_PALETTE,
   ProfitBridgeChart,
   VerticalColumnChart,
 } from './FinancialCharts';
-import { type PrintPayload, UnifiedPrintHeader } from './PrintSheet';
+import type { PrintPayload } from './PrintSheet';
 import {
-  DocumentLangSelector,
   HotelIconImg,
   HotelLogo,
 } from './ShellComponents';
-import { StaffHrModal } from './StaffHrModal';
-import { VouchersModal } from './VouchersModal';
+
+const AdminFirebaseDataModal = lazy(() =>
+  import('./AdminFirebaseDataModal').then((m) => ({ default: m.AdminFirebaseDataModal }))
+);
+const ExpensesModal = lazy(() =>
+  import('./ExpensesModal').then((m) => ({ default: m.ExpensesModal }))
+);
+const StaffHrModal = lazy(() =>
+  import('./StaffHrModal').then((m) => ({ default: m.StaffHrModal }))
+);
+const VouchersModal = lazy(() =>
+  import('./VouchersModal').then((m) => ({ default: m.VouchersModal }))
+);
 
 interface Props {
   appState: AppStateResponse;
@@ -81,6 +98,8 @@ interface Props {
   onStateUpdated: (next: AppStateResponse) => void;
   onGoToDashboard: () => void;
   onPrint: (payload: PrintPayload) => void;
+  onExport?: (payload: PrintPayload) => void;
+  onShare?: (payload: PrintPayload, opts?: { fileName?: string; whatsappPhone?: string }) => void;
   showAlert: (title: string, msg: string, tone: 'info' | 'success' | 'warn' | 'error') => void;
   openServiceRequestsCount?: number;
   syncRevision?: number;
@@ -112,20 +131,17 @@ export const AdminConsole: React.FC<Props> = ({
   onStateUpdated,
   onGoToDashboard,
   onPrint,
+  onExport,
+  onShare,
   showAlert,
-  openServiceRequestsCount = 0,
   syncRevision = 0,
 }) => {
   const { t, tf, lang, isRtl, trStatus, trType, trError } = useI18n();
-  const [docLang, setDocLang] = useState<AppLanguage>(lang);
+  const docLang = lang;
   const [busy, setBusy] = useState(false);
   const [showFirebaseData, setShowFirebaseData] = useState(false);
   const [showHotelLinkCard, setShowHotelLinkCard] = useState(false);
   const [showActivationCard, setShowActivationCard] = useState(false);
-
-  useEffect(() => {
-    setDocLang(lang);
-  }, [lang]);
 
   const docI18n = getI18nForLang(docLang);
 
@@ -164,21 +180,14 @@ export const AdminConsole: React.FC<Props> = ({
   const [repTo, setRepTo] = useState(todayIso());
   const [reportData, setReportData] = useState<CheckoutReportResponse | null>(null);
   const [taxPercentInput, setTaxPercentInput] = useState(String(Number(appState.taxPercent || 0)));
-  const reportCaptureRef = useRef<HTMLDivElement>(null);
-  const employeeReportCaptureRef = useRef<HTMLDivElement>(null);
-  const netProfitCaptureRef = useRef<HTMLDivElement>(null);
 
   // Rooms
   const [roomNumber, setRoomNumber] = useState('');
   const [roomFloor, setRoomFloor] = useState('');
   const [roomType, setRoomType] = useState<RoomType>('مفردة');
   const [roomBeds, setRoomBeds] = useState('');
-  const [lastCreatedRoom, setLastCreatedRoom] = useState<{
-    rowIndex: number;
-    number: string;
-  } | null>(null);
   const [roomStatusFilter, setRoomStatusFilter] = useState<
-    'ALL' | 'AVAILABLE' | 'OCCUPIED' | 'CLEANING' | 'MAINTENANCE' | 'DUE_CHECKOUT'
+    'ALL' | 'AVAILABLE' | 'OCCUPIED' | 'RESERVED' | 'CLEANING' | 'MAINTENANCE' | 'DUE_CHECKOUT'
   >('ALL');
   const [editRoom, setEditRoom] = useState<{
     rowIndex: number;
@@ -698,43 +707,12 @@ export const AdminConsole: React.FC<Props> = ({
         [],
         cleanFloor
       );
-      const created = next.rooms.find(
-        (r) => r.number.trim().toUpperCase() === cleanNumber
-      );
-      setLastCreatedRoom(
-        created ? { rowIndex: created.rowIndex, number: created.number } : null
-      );
       SoundFX.playOperation();
       setRoomNumber('');
       setRoomFloor('');
       setRoomBeds('');
       onStateUpdated(next);
       showAlert(t.added, t.adminRoomAddedMsg, 'success');
-    } catch (err) {
-      showAlert(t.error, err instanceof Error ? trError(err.message) : t.errGenericOp, 'error');
-    } finally {
-      setBusy(false);
-    }
-  };
-
-  const handleUndoLastCreatedRoom = async () => {
-    if (!lastCreatedRoom) return;
-    const current = appState.rooms.find((r) => r.rowIndex === lastCreatedRoom.rowIndex);
-    if (!current) {
-      setLastCreatedRoom(null);
-      return;
-    }
-    if (String(current.status || '').trim() === 'مشغولة' || current.hasBooking) {
-      setLastCreatedRoom(null);
-      return showAlert(t.notAllowed, t.adminWarnMaintOcc, 'warn');
-    }
-    setBusy(true);
-    try {
-      const next = await api.deleteRoom(lastCreatedRoom.rowIndex);
-      setLastCreatedRoom(null);
-      SoundFX.playOperation();
-      onStateUpdated(next);
-      showAlert(t.deleted, t.adminRoomDeletedMsg, 'success');
     } catch (err) {
       showAlert(t.error, err instanceof Error ? trError(err.message) : t.errGenericOp, 'error');
     } finally {
@@ -818,9 +796,6 @@ export const AdminConsole: React.FC<Props> = ({
     setBusy(true);
     try {
       const next = await api.deleteRoom(deleteRoomTarget.rowIndex);
-      if (lastCreatedRoom?.rowIndex === deleteRoomTarget.rowIndex) {
-        setLastCreatedRoom(null);
-      }
       SoundFX.playOperation();
       setDeleteRoomTarget(null);
       onStateUpdated(next);
@@ -1088,8 +1063,7 @@ export const AdminConsole: React.FC<Props> = ({
     appState.hasCustomLogo ||
       (appState.hotelLogo &&
         appState.hotelLogo !== PROGRAM_ICON_URL &&
-        appState.hotelLogo !== '/pwa-192x192.png' &&
-        appState.hotelLogo !== 'https://i.imgur.com/vunp4Ja.jpeg')
+        appState.hotelLogo !== '/pwa-192x192.png')
   );
   const candidateMapUrl = appState.hotelMapUrl || normalizedMapPreviewUrl || '';
   const effectiveMapLink = isSafeHttpUrl(candidateMapUrl) ? candidateMapUrl : '';
@@ -1113,22 +1087,19 @@ export const AdminConsole: React.FC<Props> = ({
 
   const licenseActive = appState.licenseActive ?? appState.isActivated ?? true;
   const licenseExpiryDate = String(appState.licenseExpiryDate || '').trim();
-  const licenseExpiredByDate = Boolean(
-    licenseExpiryDate &&
-      !Number.isNaN(new Date(`${licenseExpiryDate}T23:59:59.999`).getTime()) &&
-      Date.now() > new Date(`${licenseExpiryDate}T23:59:59.999`).getTime()
-  );
+  const licenseIsLifetime = isLifetimeLicense(licenseActive, licenseExpiryDate);
+  const licenseExpiredByDate = isLicenseExpiredByDate(licenseExpiryDate);
   const licenseRemainingDays = useMemo(() => {
-    if (!licenseActive || !licenseExpiryDate || licenseExpiredByDate) return null;
+    if (!licenseActive || licenseIsLifetime || !licenseExpiryDate || licenseExpiredByDate) return null;
     const targetMs = new Date(`${licenseExpiryDate}T23:59:59.999`).getTime();
     if (Number.isNaN(targetMs)) return null;
     return Math.max(0, Math.ceil((targetMs - Date.now()) / 86400000));
-  }, [licenseActive, licenseExpiryDate, licenseExpiredByDate]);
+  }, [licenseActive, licenseIsLifetime, licenseExpiryDate, licenseExpiredByDate]);
 
   const licenseStatusText = !licenseActive
     ? t.devStatusStopped
-    : !licenseExpiryDate
-      ? t.devStatusOpen
+    : licenseIsLifetime
+      ? '∞'
       : licenseExpiredByDate
         ? tf('devStatusExpired', { date: licenseExpiryDate })
         : tf('devStatusActiveUntil', { date: licenseExpiryDate });
@@ -1180,6 +1151,7 @@ export const AdminConsole: React.FC<Props> = ({
     const todayStr = getLocalTodayIso();
     let occupied = 0;
     let available = 0;
+    let reserved = 0;
     let cleaning = 0;
     let maintenance = 0;
     let dueCheckout = 0;
@@ -1189,9 +1161,10 @@ export const AdminConsole: React.FC<Props> = ({
       else if (st === 'متاحة') available++;
       else if (st === 'تحت التنظيف') cleaning++;
       else if (st === 'تحت الصيانة') maintenance++;
+      if (st !== 'مشغولة' && (Boolean(r.hasBooking) || st === 'محجوزة')) reserved++;
       if (getRoomDueStatus(r, todayStr)) dueCheckout++;
     }
-    return { occupied, available, cleaning, maintenance, dueCheckout };
+    return { occupied, available, reserved, cleaning, maintenance, dueCheckout };
   }, [appState.rooms]);
 
   const floorOccupancyStats = useMemo(() => {
@@ -1208,13 +1181,18 @@ export const AdminConsole: React.FC<Props> = ({
   }, [appState.rooms]);
 
   const filteredAdminRooms = useMemo(() => {
-    const roomsList = appState.rooms || [];
+    const roomsList = [...(appState.rooms || [])].sort(
+      (a, b) => compareRoomNumbers(a.number, b.number) || a.rowIndex - b.rowIndex
+    );
     if (roomStatusFilter === 'ALL') return roomsList;
     const todayStr = getLocalTodayIso();
     return roomsList.filter((rm) => {
       const st = String(rm.status || 'متاحة').trim();
       if (roomStatusFilter === 'AVAILABLE') return st === 'متاحة';
       if (roomStatusFilter === 'OCCUPIED') return st === 'مشغولة';
+      if (roomStatusFilter === 'RESERVED') {
+        return st !== 'مشغولة' && (Boolean(rm.hasBooking) || st === 'محجوزة');
+      }
       if (roomStatusFilter === 'CLEANING') return st === 'تحت التنظيف';
       if (roomStatusFilter === 'MAINTENANCE') return st === 'تحت الصيانة';
       if (roomStatusFilter === 'DUE_CHECKOUT') return Boolean(getRoomDueStatus(rm, todayStr));
@@ -1222,11 +1200,85 @@ export const AdminConsole: React.FC<Props> = ({
     });
   }, [appState.rooms, roomStatusFilter]);
 
+  const suggestedRoomNumber = useMemo(
+    () => predictNextRoomNumber((appState.rooms || []).map((rm) => rm.number)),
+    [appState.rooms]
+  );
+
   const toggleRoomStatusFilter = (
-    next: 'AVAILABLE' | 'OCCUPIED' | 'CLEANING' | 'MAINTENANCE' | 'DUE_CHECKOUT'
+    next: 'AVAILABLE' | 'OCCUPIED' | 'RESERVED' | 'CLEANING' | 'MAINTENANCE' | 'DUE_CHECKOUT'
   ) => {
     setRoomStatusFilter((prev) => (prev === next ? 'ALL' : next));
   };
+
+  const roomStatusTabs = [
+    {
+      key: 'AVAILABLE' as const,
+      label: t.adminSumAvailable,
+      count: dailySummary.available,
+      Icon: DoorOpen,
+      iconColorClass: 'text-emerald-600 dark:text-emerald-400',
+      desktopActiveClass: 'border-emerald-500 bg-emerald-500/12 ring-1 ring-emerald-500/40',
+      desktopHoverClass: 'hover:border-emerald-500/50',
+      mobileActiveClass: 'bg-emerald-500/12',
+      indicatorClass: 'bg-emerald-500',
+    },
+    {
+      key: 'OCCUPIED' as const,
+      label: t.adminSumOccupied,
+      count: dailySummary.occupied,
+      Icon: UserCheck,
+      iconColorClass: 'text-rose-600 dark:text-rose-400',
+      desktopActiveClass: 'border-rose-500 bg-rose-500/12 ring-1 ring-rose-500/40',
+      desktopHoverClass: 'hover:border-rose-500/50',
+      mobileActiveClass: 'bg-rose-500/12',
+      indicatorClass: 'bg-rose-500',
+    },
+    {
+      key: 'RESERVED' as const,
+      label: t.sidebarReserved,
+      count: dailySummary.reserved,
+      Icon: Bookmark,
+      iconColorClass: 'text-amber-600 dark:text-amber-400',
+      desktopActiveClass: 'border-amber-500 bg-amber-500/12 ring-1 ring-amber-500/40',
+      desktopHoverClass: 'hover:border-amber-500/50',
+      mobileActiveClass: 'bg-amber-500/12',
+      indicatorClass: 'bg-amber-500',
+    },
+    {
+      key: 'CLEANING' as const,
+      label: t.adminSumCleaning,
+      count: dailySummary.cleaning,
+      Icon: Sparkles,
+      iconColorClass: 'text-sky-600 dark:text-sky-400',
+      desktopActiveClass: 'border-sky-500 bg-sky-500/12 ring-1 ring-sky-500/40',
+      desktopHoverClass: 'hover:border-sky-500/50',
+      mobileActiveClass: 'bg-sky-500/12',
+      indicatorClass: 'bg-sky-500',
+    },
+    {
+      key: 'MAINTENANCE' as const,
+      label: t.adminSumMaintenance,
+      count: dailySummary.maintenance,
+      Icon: Wrench,
+      iconColorClass: 'text-slate-600 dark:text-slate-300',
+      desktopActiveClass: 'border-slate-500 bg-slate-500/15 ring-1 ring-slate-500/40',
+      desktopHoverClass: 'hover:border-slate-500/50',
+      mobileActiveClass: 'bg-slate-500/15',
+      indicatorClass: 'bg-slate-500',
+    },
+    {
+      key: 'DUE_CHECKOUT' as const,
+      label: t.adminSumDueToday,
+      count: dailySummary.dueCheckout,
+      Icon: Clock,
+      iconColorClass: 'text-amber-600 dark:text-amber-400',
+      desktopActiveClass: 'border-amber-500 bg-amber-500/12 ring-1 ring-amber-500/40',
+      desktopHoverClass: 'hover:border-amber-500/50',
+      mobileActiveClass: 'bg-amber-500/12',
+      indicatorClass: 'bg-amber-500',
+    },
+  ];
 
   const getRoleLabel = (role?: EmployeeAccessRole): string => {
     switch (role) {
@@ -1406,14 +1458,14 @@ export const AdminConsole: React.FC<Props> = ({
                 value={empName}
                 onChange={(e) => setEmpName(e.target.value)}
                 placeholder={t.adminEmpNamePh}
-                className="hotel-input col-span-6 px-3 py-2 text-sm"
+                className="hotel-input col-span-6 px-3 py-2 text-sm placeholder:text-[10px] sm:placeholder:text-sm"
               />
               <input
                 type="text"
                 value={empPass}
                 onChange={(e) => setEmpPass(e.target.value)}
                 placeholder={t.adminEmpPassPh}
-                className="hotel-input col-span-4 px-3 py-2 text-sm"
+                className="hotel-input col-span-4 px-3 py-2 text-sm placeholder:text-[10px] sm:placeholder:text-sm"
               />
               <button
                 type="button"
@@ -1574,12 +1626,17 @@ export const AdminConsole: React.FC<Props> = ({
               </button>
             </div>
 
-            <div className="pt-2.5 border-t border-[var(--theme-border-soft)] flex items-center justify-between gap-3">
-              <div className="min-w-0 flex items-center gap-1.5">
-                <EyeOff className="w-3.5 h-3.5 text-[var(--theme-accent-primary)] shrink-0" />
-                <span className="font-bold text-xs text-[var(--theme-text-main)]">
-                  {t.adminHideServicesToggleLabel}
-                </span>
+            <div className="pt-2.5 border-t border-[var(--theme-border-soft)] flex items-start justify-between gap-3">
+              <div className="min-w-0 space-y-0.5">
+                <div className="flex items-center gap-1.5">
+                  <EyeOff className="w-3.5 h-3.5 text-[var(--theme-accent-primary)] shrink-0" />
+                  <span className="font-bold text-xs text-[var(--theme-text-main)]">
+                    {t.adminHideServicesToggleLabel}
+                  </span>
+                </div>
+                <p className="text-[11px] font-semibold text-[var(--theme-text-muted)] leading-relaxed mb-0">
+                  {t.adminHideServicesToggleHint}
+                </p>
               </div>
               <button
                 type="button"
@@ -1592,7 +1649,7 @@ export const AdminConsole: React.FC<Props> = ({
                     hideServicesButton: !appState.hideServicesButton,
                   })
                 }
-                className={`relative inline-flex h-6 w-11 shrink-0 items-center rounded-full border transition-colors cursor-pointer disabled:opacity-60 ${
+                className={`relative inline-flex h-6 w-11 shrink-0 items-center rounded-full border transition-colors cursor-pointer disabled:opacity-60 mt-0.5 ${
                   appState.hideServicesButton
                     ? 'bg-[var(--theme-accent-primary)] border-[var(--theme-accent-primary)]'
                     : 'bg-slate-300 dark:bg-slate-700 border-[var(--theme-border-soft)]'
@@ -1641,106 +1698,14 @@ export const AdminConsole: React.FC<Props> = ({
               </div>
             )}
           </div>
-          {/* Room Status Summary (2x3 Grid) directly above Add Room Form */}
-          <div className="grid grid-cols-2 gap-2 mb-3">
-            <button
-              type="button"
-              onClick={() => toggleRoomStatusFilter('AVAILABLE')}
-              className={`rounded-xl border px-3 py-2 flex items-center justify-between gap-2 transition cursor-pointer ${
-                roomStatusFilter === 'AVAILABLE'
-                  ? 'border-emerald-500 bg-emerald-500/12 ring-1 ring-emerald-500/40'
-                  : 'border-[var(--theme-border-soft)] bg-[var(--theme-surface-light)] hover:border-emerald-500/50'
-              }`}
-            >
-              <span className="text-[11px] font-bold text-[var(--theme-text-muted)] truncate">
-                {t.adminSumAvailable}
-              </span>
-              <span className="text-sm font-extrabold text-emerald-600 dark:text-emerald-400 tabular-nums">
-                {dailySummary.available}
-              </span>
-            </button>
-            <button
-              type="button"
-              onClick={() => toggleRoomStatusFilter('OCCUPIED')}
-              className={`rounded-xl border px-3 py-2 flex items-center justify-between gap-2 transition cursor-pointer ${
-                roomStatusFilter === 'OCCUPIED'
-                  ? 'border-rose-500 bg-rose-500/12 ring-1 ring-rose-500/40'
-                  : 'border-[var(--theme-border-soft)] bg-[var(--theme-surface-light)] hover:border-rose-500/50'
-              }`}
-            >
-              <span className="text-[11px] font-bold text-[var(--theme-text-muted)] truncate">
-                {t.adminSumOccupied}
-              </span>
-              <span className="text-sm font-extrabold text-rose-600 dark:text-rose-400 tabular-nums">
-                {dailySummary.occupied}
-              </span>
-            </button>
-            <button
-              type="button"
-              onClick={() => toggleRoomStatusFilter('CLEANING')}
-              className={`rounded-xl border px-3 py-2 flex items-center justify-between gap-2 transition cursor-pointer ${
-                roomStatusFilter === 'CLEANING'
-                  ? 'border-sky-500 bg-sky-500/12 ring-1 ring-sky-500/40'
-                  : 'border-[var(--theme-border-soft)] bg-[var(--theme-surface-light)] hover:border-sky-500/50'
-              }`}
-            >
-              <span className="text-[11px] font-bold text-[var(--theme-text-muted)] truncate">
-                {t.adminSumCleaning}
-              </span>
-              <span className="text-sm font-extrabold text-sky-600 dark:text-sky-400 tabular-nums">
-                {dailySummary.cleaning}
-              </span>
-            </button>
-            <button
-              type="button"
-              onClick={() => toggleRoomStatusFilter('MAINTENANCE')}
-              className={`rounded-xl border px-3 py-2 flex items-center justify-between gap-2 transition cursor-pointer ${
-                roomStatusFilter === 'MAINTENANCE'
-                  ? 'border-slate-500 bg-slate-500/15 ring-1 ring-slate-500/40'
-                  : 'border-[var(--theme-border-soft)] bg-[var(--theme-surface-light)] hover:border-slate-500/50'
-              }`}
-            >
-              <span className="text-[11px] font-bold text-[var(--theme-text-muted)] truncate">
-                {t.adminSumMaintenance}
-              </span>
-              <span className="text-sm font-extrabold text-slate-600 dark:text-slate-300 tabular-nums">
-                {dailySummary.maintenance}
-              </span>
-            </button>
-            <button
-              type="button"
-              onClick={() => toggleRoomStatusFilter('DUE_CHECKOUT')}
-              className={`rounded-xl border px-3 py-2 flex items-center justify-between gap-2 transition cursor-pointer ${
-                roomStatusFilter === 'DUE_CHECKOUT'
-                  ? 'border-amber-500 bg-amber-500/12 ring-1 ring-amber-500/40'
-                  : 'border-[var(--theme-border-soft)] bg-[var(--theme-surface-light)] hover:border-amber-500/50'
-              }`}
-            >
-              <span className="text-[11px] font-bold text-[var(--theme-text-muted)] truncate">
-                {t.adminSumDueToday}
-              </span>
-              <span className="text-sm font-extrabold text-amber-600 dark:text-amber-400 tabular-nums">
-                {dailySummary.dueCheckout}
-              </span>
-            </button>
-            <div className="rounded-xl border border-[var(--theme-border-soft)] bg-[var(--theme-surface-light)] px-3 py-2 flex items-center justify-between gap-2">
-              <span className="text-[11px] font-bold text-[var(--theme-text-muted)] truncate">
-                {t.adminSumOpenReq}
-              </span>
-              <span className="text-sm font-extrabold text-[var(--theme-text-main)] tabular-nums">
-                {openServiceRequestsCount}
-              </span>
-            </div>
-          </div>
-
           <div className="space-y-2 mb-3">
-            <div className="grid grid-cols-12 gap-2">
+            <div className="grid grid-cols-2 gap-2">
               <select
                 value={roomFloor}
                 onChange={(e) => setRoomFloor(e.target.value)}
                 required
                 aria-label={t.adminColFloor}
-                className="hotel-select col-span-4 px-2 py-2 text-sm"
+                className="hotel-select w-full px-2.5 py-2 text-sm"
               >
                 <option value="">{t.adminFloorSelectPh}</option>
                 {floorOccupancyStats.options.map((fp) => (
@@ -1753,14 +1718,17 @@ export const AdminConsole: React.FC<Props> = ({
                 type="text"
                 value={roomNumber}
                 onChange={(e) => setRoomNumber(e.target.value.toUpperCase())}
-                placeholder="R101"
-                className="hotel-input col-span-3 px-2 py-2 text-sm uppercase"
+                placeholder={suggestedRoomNumber}
+                aria-label={t.adminColNum}
+                className="hotel-input w-full px-2.5 py-2 text-sm uppercase text-center"
               />
+            </div>
+            <div className="grid grid-cols-2 gap-2">
               <select
                 value={roomType}
                 onChange={(e) => setRoomType(e.target.value as RoomType)}
                 aria-label={t.adminRoomTypeLabel}
-                className="hotel-select col-span-5 px-2 py-2 text-sm"
+                className="hotel-select w-full px-2.5 py-2 text-sm"
               >
                 {ROOM_TYPES.map((rt) => (
                   <option key={rt} value={rt}>
@@ -1768,45 +1736,107 @@ export const AdminConsole: React.FC<Props> = ({
                   </option>
                 ))}
               </select>
-            </div>
-            <div className="grid grid-cols-12 gap-2">
               <input
                 type="text"
                 value={roomBeds}
                 onChange={(e) => setRoomBeds(e.target.value)}
                 placeholder={t.adminBedsPlaceholder}
                 aria-label={t.adminBedsPlaceholder}
-                className="hotel-input col-span-4 px-2 py-2 text-sm text-center tabular-nums"
+                className="hotel-input w-full px-2.5 py-2 text-sm text-center tabular-nums"
               />
-              <button
-                type="button"
-                disabled={busy}
-                onClick={handleAddRoom}
-                className="btn-grad-primary col-span-5 min-h-[40px] px-2 text-xs sm:text-sm font-extrabold whitespace-nowrap"
-              >
-                {t.adminAddRoomBtn}
-              </button>
-              <button
-                type="button"
-                disabled={busy || !lastCreatedRoom}
-                onClick={handleUndoLastCreatedRoom}
-                className="btn-grad-secondary col-span-3 min-h-[40px] px-2 text-xs sm:text-sm font-extrabold whitespace-nowrap disabled:opacity-50 disabled:cursor-not-allowed"
-              >
-                {t.cancel}
-              </button>
             </div>
+            <button
+              type="button"
+              disabled={busy}
+              onClick={handleAddRoom}
+              className="btn-grad-primary w-full min-h-[40px] px-3 text-sm font-extrabold whitespace-nowrap"
+            >
+              {t.adminAddRoomBtn}
+            </button>
           </div>
 
-          <div className="overflow-y-auto max-h-[340px] lg:max-h-none lg:flex-1 lg:min-h-0 border border-[var(--theme-border-soft)] rounded-xl">
-            <table className="w-full text-center text-xs">
+          {/* Desktop Room Status Filters: single horizontal row directly above the room list */}
+          <div className="hidden sm:grid sm:grid-cols-6 sm:gap-1.5 mb-2.5">
+            {roomStatusTabs.map((tab) => {
+              const active = roomStatusFilter === tab.key;
+              const Icon = tab.Icon;
+              return (
+                <button
+                  key={tab.key}
+                  type="button"
+                  onClick={() => toggleRoomStatusFilter(tab.key)}
+                  title={tab.label}
+                  aria-label={tab.label}
+                  aria-pressed={active}
+                  className={`rounded-xl border px-1.5 py-2 min-w-0 flex flex-col items-center justify-center gap-1 text-center transition cursor-pointer ${
+                    active
+                      ? tab.desktopActiveClass
+                      : `border-[var(--theme-border-soft)] bg-[var(--theme-surface-light)] ${tab.desktopHoverClass}`
+                  }`}
+                >
+                  <span className="flex items-center justify-center gap-1">
+                    <Icon className={`w-3.5 h-3.5 shrink-0 ${tab.iconColorClass}`} aria-hidden="true" />
+                    <span className={`text-sm font-extrabold tabular-nums leading-none ${tab.iconColorClass}`}>
+                      {tab.count}
+                    </span>
+                  </span>
+                  <span className="text-[11px] font-bold text-[var(--theme-text-muted)] leading-[1.15] text-center max-w-full">
+                    {tab.label}
+                  </span>
+                </button>
+              );
+            })}
+          </div>
+
+          <div className="border border-[var(--theme-border-soft)] rounded-xl overflow-hidden flex flex-col lg:flex-1 lg:min-h-0">
+            {/* Mobile-only compact icon-only status tab bar attached directly to the room list */}
+            <div
+              role="tablist"
+              aria-label={t.adminRoomsMgmtTitle}
+              className="sm:hidden grid grid-cols-6 w-full shrink-0 border-b border-[var(--theme-border-soft)] bg-[var(--theme-surface-light)]"
+            >
+              {roomStatusTabs.map((tab) => {
+                const active = roomStatusFilter === tab.key;
+                const Icon = tab.Icon;
+                return (
+                  <button
+                    key={tab.key}
+                    type="button"
+                    role="tab"
+                    aria-selected={active}
+                    onClick={() => toggleRoomStatusFilter(tab.key)}
+                    title={tab.label}
+                    aria-label={tab.label}
+                    className={`relative h-[38px] min-w-0 flex items-center justify-center transition-colors cursor-pointer ${
+                      active
+                        ? tab.mobileActiveClass
+                        : 'hover:bg-black/[0.03] dark:hover:bg-white/[0.04]'
+                    }`}
+                  >
+                    <Icon
+                      className={`w-4 h-4 shrink-0 ${tab.iconColorClass}`}
+                      aria-hidden="true"
+                    />
+                    {active && (
+                      <span
+                        aria-hidden="true"
+                        className={`absolute bottom-0 inset-x-0 h-[2px] ${tab.indicatorClass}`}
+                      />
+                    )}
+                  </button>
+                );
+              })}
+            </div>
+            <div className="overflow-y-auto max-h-[340px] lg:max-h-none lg:flex-1 lg:min-h-0">
+              <table className="w-full text-center text-[10px] sm:text-xs">
               <thead className="bg-[var(--theme-surface-light)] border-b border-[var(--theme-border-soft)] sticky top-0 font-extrabold">
                 <tr>
-                  <th className="py-2 px-1.5">{t.adminColNum}</th>
-                  <th className="py-2 px-1.5">{t.adminColFloor}</th>
-                  <th className="py-2 px-1.5">{t.adminColType}</th>
-                  <th className="py-2 px-1.5">{t.adminColBeds}</th>
-                  <th className="py-2 px-1.5">{t.adminColStatus}</th>
-                  <th className="py-2 px-1.5">{t.adminColAction}</th>
+                  <th className="py-1.5 sm:py-2 px-1 sm:px-1.5">{t.adminColNum}</th>
+                  <th className="py-1.5 sm:py-2 px-1 sm:px-1.5">{t.adminColFloor}</th>
+                  <th className="py-1.5 sm:py-2 px-1 sm:px-1.5">{t.adminColType}</th>
+                  <th className="py-1.5 sm:py-2 px-1 sm:px-1.5">{t.adminColBeds}</th>
+                  <th className="py-1.5 sm:py-2 px-1 sm:px-1.5">{t.adminColStatus}</th>
+                  <th className="py-1.5 sm:py-2 px-1 sm:px-1.5">{t.adminColAction}</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-[var(--theme-border-soft)]">
@@ -1822,53 +1852,70 @@ export const AdminConsole: React.FC<Props> = ({
                     const isMaint = st === 'تحت الصيانة';
                     const isOcc = st === 'مشغولة';
                     const isClean = st === 'تحت التنظيف';
+                    const isRes = st === 'محجوزة';
                     const dotCls = isMaint
                       ? 'bg-slate-500'
                       : isClean
                         ? 'bg-sky-500'
                         : isOcc
                           ? 'bg-rose-500'
-                          : 'bg-emerald-500';
-                    const txtCls = isMaint
-                      ? 'text-slate-600 dark:text-slate-300'
-                      : isClean
-                        ? 'text-sky-700 dark:text-sky-300'
-                        : isOcc
-                          ? 'text-rose-700 dark:text-rose-300'
-                          : 'text-emerald-700 dark:text-emerald-300';
+                          : isRes
+                            ? 'bg-amber-500'
+                            : 'bg-emerald-500';
                     const cleanFloor = normalizeFloorValue(rm.floor);
+                    const fullFloorLabel = cleanFloor ? formatFloorLabel(cleanFloor, floorLabels) : '';
+                    const compactFloorLabel = cleanFloor
+                      ? /^\d+$/.test(cleanFloor)
+                        ? cleanFloor
+                        : fullFloorLabel
+                      : '';
 
                     return (
                       <tr key={rm.id} className="hover:bg-black/[0.02] dark:hover:bg-white/[0.03] transition-colors">
-                        <td className="py-2 px-1.5 font-extrabold font-mono-nums">{rm.number}</td>
-                        <td className="py-2 px-1.5">
+                        <td className="py-1.5 sm:py-2 px-1 sm:px-1.5 font-extrabold font-mono-nums">{rm.number}</td>
+                        <td className="py-1.5 sm:py-2 px-1 sm:px-1.5">
                           {cleanFloor ? (
-                            <span className="inline-block px-1.5 py-0.5 rounded bg-[var(--theme-surface-light)] border border-[var(--theme-border-soft)] text-[10px] font-bold text-[var(--theme-text-main)] whitespace-nowrap">
-                              {formatFloorLabel(cleanFloor, floorLabels)}
+                            <span
+                              title={fullFloorLabel}
+                              className="inline-flex items-center gap-0.5 sm:gap-1 px-1 sm:px-1.5 py-0.5 rounded bg-[var(--theme-surface-light)] border border-[var(--theme-border-soft)] text-[9px] sm:text-[10px] font-bold text-[var(--theme-text-main)] whitespace-nowrap"
+                            >
+                              <Layers className="w-2.5 h-2.5 sm:w-3 sm:h-3 text-[var(--theme-text-muted)] shrink-0" aria-hidden="true" />
+                              <span className="tabular-nums">{compactFloorLabel}</span>
                             </span>
                           ) : (
                             <span className="text-[var(--theme-text-muted)]">—</span>
                           )}
                         </td>
-                        <td className="py-2 px-1.5">{trType(rm.type)}</td>
-                        <td className="py-2 px-1.5 tabular-nums">{rm.beds}</td>
-                        <td className="py-2 px-1.5">
-                          <span className={`inline-flex items-center gap-1.5 text-[11px] font-bold ${txtCls}`}>
-                            <span className={`w-1.5 h-1.5 rounded-full shrink-0 ${dotCls}`} />
-                            <span>{trStatus(st)}</span>
-                          </span>
+                        <td className="py-1.5 sm:py-2 px-1 sm:px-1.5">{trType(rm.type)}</td>
+                        <td className="py-1.5 sm:py-2 px-1 sm:px-1.5 tabular-nums">{rm.beds}</td>
+                        <td className="py-1.5 sm:py-2 px-1 sm:px-1.5">
+                          <span
+                            className={`inline-block w-2.5 h-2.5 sm:w-3 sm:h-3 rounded-full align-middle ${dotCls}`}
+                            title={trStatus(st)}
+                            aria-label={trStatus(st)}
+                            role="img"
+                          />
                         </td>
-                        <td className="py-2 px-1.5">
-                          <div className="flex items-center justify-center gap-1 flex-wrap">
+                        <td className="py-1.5 sm:py-2 px-1 sm:px-1.5">
+                          <div className="flex items-center justify-center gap-1 flex-nowrap">
                             <button
                               type="button"
                               disabled={busy || isOcc}
                               onClick={() => handleToggleRoomMaintenance(rm)}
-                              className={`px-2 py-1 rounded-md text-[10px] font-bold cursor-pointer disabled:opacity-45 ${
+                              aria-label={isMaint ? t.adminMaintActivate : t.adminMaintSet}
+                              title={isMaint ? t.adminMaintActivate : t.adminMaintSet}
+                              className={`inline-flex items-center justify-center p-1.5 sm:px-2 sm:py-1 rounded-md text-[10px] font-bold cursor-pointer shrink-0 disabled:opacity-45 ${
                                 isMaint ? 'btn-grad-success' : 'btn-grad-secondary'
                               }`}
                             >
-                              {isMaint ? t.adminMaintActivate : t.adminMaintSet}
+                              {isMaint ? (
+                                <Check className="w-3.5 h-3.5 sm:hidden" aria-hidden="true" />
+                              ) : (
+                                <Wrench className="w-3.5 h-3.5 sm:hidden" aria-hidden="true" />
+                              )}
+                              <span className="hidden sm:inline">
+                                {isMaint ? t.adminMaintActivate : t.adminMaintSet}
+                              </span>
                             </button>
                             <button
                               type="button"
@@ -1886,16 +1933,22 @@ export const AdminConsole: React.FC<Props> = ({
                                   images: rm.images || [],
                                 })
                               }
-                              className="btn-grad-warning px-2 py-1 rounded-md text-[10px]"
+                              aria-label={t.edit}
+                              title={t.edit}
+                              className="btn-grad-warning inline-flex items-center justify-center p-1.5 sm:px-2 sm:py-1 rounded-md text-[10px] shrink-0"
                             >
-                              {t.edit}
+                              <Pencil className="w-3.5 h-3.5 sm:hidden" aria-hidden="true" />
+                              <span className="hidden sm:inline">{t.edit}</span>
                             </button>
                             <button
                               type="button"
                               onClick={() => setDeleteRoomTarget(rm)}
-                              className="btn-grad-danger px-2 py-1 rounded-md text-[10px]"
+                              aria-label={t.delete}
+                              title={t.delete}
+                              className="btn-grad-danger inline-flex items-center justify-center p-1.5 sm:px-2 sm:py-1 rounded-md text-[10px] shrink-0"
                             >
-                              {t.delete}
+                              <Trash2 className="w-3.5 h-3.5 sm:hidden" aria-hidden="true" />
+                              <span className="hidden sm:inline">{t.delete}</span>
                             </button>
                           </div>
                         </td>
@@ -1905,6 +1958,7 @@ export const AdminConsole: React.FC<Props> = ({
                 )}
               </tbody>
             </table>
+            </div>
           </div>
         </section>
         </div>
@@ -2006,12 +2060,19 @@ export const AdminConsole: React.FC<Props> = ({
           </div>
 
           <div className="px-4 py-2.5 border-t border-[var(--theme-border-soft)] bg-[var(--app-surface)] space-y-1.5">
-            <div className="flex items-center justify-between text-[11px] font-bold text-[var(--theme-text-muted)]">
-              <span>{t.acctComparisonTitle}</span>
-              <span className="tabular-nums">
-                {t.acctGrossRevenue}: {liveComparison.grossRevenue.toLocaleString()} vs{' '}
+            <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] font-bold text-[var(--theme-text-muted)] tabular-nums">
+              <span>
+                {t.acctGrossRevenue}:{' '}
+                <strong className="text-[var(--theme-text-main)]">
+                  {liveComparison.grossRevenue.toLocaleString()}
+                </strong>{' '}
+                {t.currencyIqd}
+              </span>
+              <span>
                 {t.acctTotalDeductions}:{' '}
-                {(liveComparison.totalDeductions + liveComparison.taxAmount).toLocaleString()}{' '}
+                <strong className="text-[var(--theme-text-main)]">
+                  {(liveComparison.totalDeductions + liveComparison.taxAmount).toLocaleString()}
+                </strong>{' '}
                 {t.currencyIqd}
               </span>
             </div>
@@ -2240,6 +2301,7 @@ export const AdminConsole: React.FC<Props> = ({
                   <img
                     src={effectiveBarcodePreview}
                     alt={t.printHotelBarcodeAlt}
+                    decoding="async"
                     className="max-h-[96px] max-w-full object-contain rounded-lg"
                   />
                 ) : (
@@ -2289,7 +2351,13 @@ export const AdminConsole: React.FC<Props> = ({
                       key={idx}
                       className="relative h-20 rounded-lg overflow-hidden border border-[var(--theme-border-soft)] bg-slate-900"
                     >
-                      <img src={src} alt="" className="w-full h-full object-cover" />
+                      <img
+                        src={src}
+                        alt=""
+                        loading="lazy"
+                        decoding="async"
+                        className="w-full h-full object-cover"
+                      />
                       <button
                         type="button"
                         disabled={busy}
@@ -2439,7 +2507,13 @@ export const AdminConsole: React.FC<Props> = ({
                       key={idx}
                       className="relative h-16 rounded-lg overflow-hidden border border-[var(--theme-border-soft)] bg-slate-900"
                     >
-                      <img src={src} alt="" className="w-full h-full object-cover" />
+                      <img
+                        src={src}
+                        alt=""
+                        loading="lazy"
+                        decoding="async"
+                        className="w-full h-full object-cover"
+                      />
                       <button
                         type="button"
                         disabled={busy}
@@ -2515,6 +2589,7 @@ export const AdminConsole: React.FC<Props> = ({
                     <img
                       src={liveLocationQrPreview}
                       alt={t.printLocationQrAlt}
+                      decoding="async"
                       className="w-[46px] h-[46px] object-contain block"
                     />
                   </div>
@@ -3012,58 +3087,74 @@ export const AdminConsole: React.FC<Props> = ({
         </div>
       )}
 
-      <AdminFirebaseDataModal
-        open={showFirebaseData}
-        onClose={() => setShowFirebaseData(false)}
-        showAlert={showAlert}
-      />
+      <Suspense fallback={null}>
+        {showFirebaseData && (
+          <AdminFirebaseDataModal
+            open={showFirebaseData}
+            onClose={() => setShowFirebaseData(false)}
+            showAlert={showAlert}
+          />
+        )}
 
-      <ExpensesModal
-        open={showExpensesModal}
-        brand={brand}
-        expenses={appState.expenses || []}
-        expenseCategories={appState.expenseCategories || []}
-        busy={busy}
-        onClose={() => setShowExpensesModal(false)}
-        onAddExpense={handleAddExpense}
-        onUpdateExpense={handleUpdateExpense}
-        onDeleteExpense={handleDeleteExpense}
-        onPrint={onPrint}
-        showAlert={showAlert}
-      />
+        {showExpensesModal && (
+          <ExpensesModal
+            open={showExpensesModal}
+            brand={brand}
+            expenses={appState.expenses || []}
+            expenseCategories={appState.expenseCategories || []}
+            busy={busy}
+            onClose={() => setShowExpensesModal(false)}
+            onAddExpense={handleAddExpense}
+            onUpdateExpense={handleUpdateExpense}
+            onDeleteExpense={handleDeleteExpense}
+            onPrint={onPrint}
+            onExport={onExport}
+            onShare={onShare}
+            showAlert={showAlert}
+          />
+        )}
 
-      <VouchersModal
-        open={showVouchersModal}
-        brand={brand}
-        vouchers={appState.vouchers || []}
-        employees={appState.employees}
-        expenseCategories={appState.expenseCategories || []}
-        expenses={appState.expenses || []}
-        busy={busy}
-        onClose={() => setShowVouchersModal(false)}
-        onAddVoucher={handleAddVoucher}
-        onDeleteVoucher={handleDeleteVoucher}
-        onPrint={onPrint}
-        showAlert={showAlert}
-      />
+        {showVouchersModal && (
+          <VouchersModal
+            open={showVouchersModal}
+            brand={brand}
+            vouchers={appState.vouchers || []}
+            employees={appState.employees}
+            expenseCategories={appState.expenseCategories || []}
+            expenses={appState.expenses || []}
+            busy={busy}
+            onClose={() => setShowVouchersModal(false)}
+            onAddVoucher={handleAddVoucher}
+            onDeleteVoucher={handleDeleteVoucher}
+            onPrint={onPrint}
+            onExport={onExport}
+            onShare={onShare}
+            showAlert={showAlert}
+          />
+        )}
 
-      <StaffHrModal
-        open={showHrModal}
-        brand={brand}
-        employees={appState.employees}
-        hrEntries={appState.hrEntries || []}
-        initialEmployeeName={hrInitialEmpName}
-        busy={busy}
-        onClose={() => {
-          setShowHrModal(false);
-          setHrInitialEmpName(undefined);
-        }}
-        onSaveSalary={handleSaveEmployeeSalary}
-        onAddHrEntry={handleAddHrEntry}
-        onDeleteHrEntry={handleDeleteHrEntry}
-        onPrint={onPrint}
-        showAlert={showAlert}
-      />
+        {showHrModal && (
+          <StaffHrModal
+            open={showHrModal}
+            brand={brand}
+            employees={appState.employees}
+            hrEntries={appState.hrEntries || []}
+            initialEmployeeName={hrInitialEmpName}
+            busy={busy}
+            onClose={() => {
+              setShowHrModal(false);
+              setHrInitialEmpName(undefined);
+            }}
+            onSaveSalary={handleSaveEmployeeSalary}
+            onAddHrEntry={handleAddHrEntry}
+            onDeleteHrEntry={handleDeleteHrEntry}
+            onPrint={onPrint}
+            onExport={onExport}
+            onShare={onShare}
+            showAlert={showAlert}
+          />
+        )}
+      </Suspense>
 
       {/* Dedicated Revenues (+ Integrated Employee Profits Toggle) & Smart Net Profit Modals */}
       {activeReportModal !== null && (
@@ -3146,7 +3237,6 @@ export const AdminConsole: React.FC<Props> = ({
                   </div>
                 )}
 
-                <DocumentLangSelector value={docLang} onChange={setDocLang} compact />
               </div>
 
               <div className="flex flex-wrap items-end gap-2">
@@ -3191,290 +3281,109 @@ export const AdminConsole: React.FC<Props> = ({
                   <span>{t.back}</span>
                 </button>
 
-                {reportData && activeReportModal === 'revenues' && revSubTab === 'revenue' && (
-                  <>
+                {reportData && activeReportModal === 'revenues' && revSubTab === 'revenue' && (() => {
+                  const revenuePayload: PrintPayload = {
+                    kind: 'checkout_report',
+                    lang: docLang,
+                    brand,
+                    fromDate: repFrom,
+                    toDate: repTo,
+                    whatsappPhone: appState.hotelPhone,
+                    fileName: `revenue-${repFrom}-to-${repTo}.png`,
+                    rooms: reportData.rooms,
+                    grandTotalCount: reportData.grandTotalCount,
+                    grandTotalAmount: reportData.grandTotalAmount,
+                    paymentSummary: reportData.paymentSummary,
+                    activeAdvanceSummary: reportData.activeAdvanceSummary,
+                    activeAdvanceTotal: reportData.activeAdvanceTotal,
+                  };
+                  return (
                     <button
                       type="button"
-                      onClick={() =>
-                        onPrint({
-                          kind: 'checkout_report',
-                          lang: docLang,
-                          brand,
-                          fromDate: repFrom,
-                          toDate: repTo,
-                          rooms: reportData.rooms,
-                          grandTotalCount: reportData.grandTotalCount,
-                          grandTotalAmount: reportData.grandTotalAmount,
-                          paymentSummary: reportData.paymentSummary,
-                          activeAdvanceSummary: reportData.activeAdvanceSummary,
-                          activeAdvanceTotal: reportData.activeAdvanceTotal,
-                        })
-                      }
-                      className="btn-grad-secondary px-4 py-2 text-xs min-h-[36px] whitespace-nowrap"
+                      onClick={() => (onExport || onPrint)(revenuePayload)}
+                      aria-label={t.exportPreviewBtn}
+                      title={t.exportPreviewBtn}
+                      className="btn-grad-primary px-3.5 sm:px-4 py-2 text-xs min-h-[36px] whitespace-nowrap inline-flex items-center justify-center gap-1.5"
                     >
-                      <Printer className="w-3.5 h-3.5" />
-                      <span>{t.print}</span>
+                      <FileOutput className="w-3.5 h-3.5 shrink-0" />
+                      <span>{t.exportPreviewBtn}</span>
                     </button>
-                    <button
-                      type="button"
-                      onClick={async () => {
-                        const ok = await captureElementToPngAndShare(
-                          reportCaptureRef.current,
-                          `revenue-${repFrom}-to-${repTo}.png`,
-                          appState.hotelPhone,
-                          {
-                            brand,
-                            lang: docLang,
-                            logoOnly: true,
-                            title: docI18n.t.printCheckoutHeader,
-                            subtitle: docI18n.tf('printPeriodLine', {
-                              from: repFrom,
-                              to: repTo,
-                            }),
-                            headers: [
-                              docI18n.t.adminColRoomShort,
-                              docI18n.t.adminColOccShort,
-                              docI18n.t.adminColAmtShort,
-                            ],
-                            rows: reportData.rooms.map((row) => [
-                              row.room,
-                              String(row.count),
-                              `${row.totalAmount.toLocaleString()} ${docI18n.t.currencyDinar}`,
-                            ]),
-                            footerRow: [
-                              docI18n.t.adminTotalShort,
-                              String(reportData.grandTotalCount),
-                              `${reportData.grandTotalAmount.toLocaleString()} ${docI18n.t.currencyDinar}`,
-                            ],
-                          }
-                        );
-                        if (!ok) showAlert(t.error, t.errGenericOp, 'error');
-                      }}
-                      className="btn-grad-success px-4 py-2 text-xs min-h-[36px] whitespace-nowrap"
-                    >
-                      <Share2 className="w-3.5 h-3.5" />
-                      <span>{t.adminSharePngBtn}</span>
-                    </button>
-                  </>
-                )}
+                  );
+                })()}
 
-                {reportData && activeReportModal === 'revenues' && revSubTab === 'employees' && (
-                  <>
+                {reportData && activeReportModal === 'revenues' && revSubTab === 'employees' && (() => {
+                  const empPayload: PrintPayload = {
+                    kind: 'employee_profits_report',
+                    lang: docLang,
+                    brand,
+                    fromDate: repFrom,
+                    toDate: repTo,
+                    whatsappPhone: appState.hotelPhone,
+                    fileName: `employee-profits-${repFrom}-to-${repTo}.png`,
+                    employees: reportData.employees || [],
+                    grandTotalCount: reportData.grandTotalCount,
+                    grandTotalAmount: reportData.grandTotalAmount,
+                  };
+                  return (
                     <button
                       type="button"
-                      onClick={() =>
-                        onPrint({
-                          kind: 'employee_profits_report',
-                          lang: docLang,
-                          brand,
-                          fromDate: repFrom,
-                          toDate: repTo,
-                          employees: reportData.employees || [],
-                          grandTotalCount: reportData.grandTotalCount,
-                          grandTotalAmount: reportData.grandTotalAmount,
-                        })
-                      }
-                      className="btn-grad-secondary px-4 py-2 text-xs min-h-[36px] whitespace-nowrap"
+                      onClick={() => (onExport || onPrint)(empPayload)}
+                      aria-label={t.exportPreviewBtn}
+                      title={t.exportPreviewBtn}
+                      className="btn-grad-primary px-3.5 sm:px-4 py-2 text-xs min-h-[36px] whitespace-nowrap inline-flex items-center justify-center gap-1.5"
                     >
-                      <Printer className="w-3.5 h-3.5" />
-                      <span>{t.print}</span>
+                      <FileOutput className="w-3.5 h-3.5 shrink-0" />
+                      <span>{t.exportPreviewBtn}</span>
                     </button>
-                    <button
-                      type="button"
-                      onClick={async () => {
-                        const empList = reportData.employees || [];
-                        const totalCash = empList.reduce(
-                          (sum, emp) => sum + Number(emp.byPayment?.['نقدي'] || 0),
-                          0
-                        );
-                        const totalOther = Math.max(0, reportData.grandTotalAmount - totalCash);
-                        const ok = await captureElementToPngAndShare(
-                          employeeReportCaptureRef.current,
-                          `employee-profits-${repFrom}-to-${repTo}.png`,
-                          appState.hotelPhone,
-                          {
-                            brand,
-                            lang: docLang,
-                            logoOnly: true,
-                            title: docI18n.t.printEmpProfitsHeader,
-                            subtitle: docI18n.tf('printPeriodLine', {
-                              from: repFrom,
-                              to: repTo,
-                            }),
-                            summaryBoxes: [
-                              {
-                                label: docI18n.t.adminActiveStaffKpi,
-                                value: String(empList.length),
-                              },
-                              {
-                                label: docI18n.t.adminTotalOpsKpi,
-                                value: String(reportData.grandTotalCount),
-                              },
-                              {
-                                label: docI18n.t.adminTotalProfitsKpi,
-                                value: `${reportData.grandTotalAmount.toLocaleString()} ${docI18n.t.currencyIqd}`,
-                              },
-                            ],
-                            headers: [
-                              '#',
-                              docI18n.t.printColEmpName,
-                              docI18n.t.printColEmpOps,
-                              docI18n.trPayment('نقدي'),
-                              docI18n.t.printColEmpOtherPay,
-                              docI18n.t.acctEmpSalaryCol,
-                              docI18n.t.acctEmpAdvancesCol,
-                              docI18n.t.acctEmpLeavesCol,
-                              docI18n.t.printColEmpEarned,
-                            ],
-                            rows: empList.map((emp, idx) => {
-                              const cashVal = Number(emp.byPayment?.['نقدي'] || 0);
-                              const otherVal = Math.max(0, emp.totalAmount - cashVal);
-                              return [
-                                String(idx + 1),
-                                emp.name,
-                                String(emp.count),
-                                `${cashVal.toLocaleString()} ${docI18n.t.currencyIqd}`,
-                                `${otherVal.toLocaleString()} ${docI18n.t.currencyIqd}`,
-                                `${Number(emp.salary || 0).toLocaleString()} ${docI18n.t.currencyIqd}`,
-                                `${Number(emp.advancesTotal || 0).toLocaleString()} ${docI18n.t.currencyIqd}`,
-                                String(Number(emp.leaveDaysTotal || 0)),
-                                `${emp.totalAmount.toLocaleString()} ${docI18n.t.currencyDinar}`,
-                              ];
-                            }),
-                            footerRow: [
-                              docI18n.t.printGrandTotalLabel,
-                              String(empList.length),
-                              String(reportData.grandTotalCount),
-                              `${totalCash.toLocaleString()} ${docI18n.t.currencyIqd}`,
-                              `${totalOther.toLocaleString()} ${docI18n.t.currencyIqd}`,
-                              `${empList.reduce((s, e) => s + Number(e.salary || 0), 0).toLocaleString()} ${docI18n.t.currencyIqd}`,
-                              `${empList.reduce((s, e) => s + Number(e.advancesTotal || 0), 0).toLocaleString()} ${docI18n.t.currencyIqd}`,
-                              String(empList.reduce((s, e) => s + Number(e.leaveDaysTotal || 0), 0)),
-                              `${reportData.grandTotalAmount.toLocaleString()} ${docI18n.t.currencyDinar}`,
-                            ],
-                          }
-                        );
-                        if (!ok) showAlert(t.error, t.errGenericOp, 'error');
-                      }}
-                      className="btn-grad-success px-4 py-2 text-xs min-h-[36px] whitespace-nowrap"
-                    >
-                      <Share2 className="w-3.5 h-3.5" />
-                      <span>{t.adminSharePngBtn}</span>
-                    </button>
-                  </>
-                )}
+                  );
+                })()}
 
-                {reportData && activeReportModal === 'net_profit' && (
-                  <>
+                {reportData && activeReportModal === 'net_profit' && (() => {
+                  const grossRev = Number(reportData.grandTotalAmount || 0);
+                  const totExp = Number(reportData.totalExpenses || 0);
+                  const totSal = Number(reportData.totalSalaries || 0);
+                  const totAdv = Number(reportData.totalAdvances || 0);
+                  const totDed = totExp + totSal + totAdv;
+                  const pbt = Number(reportData.profitBeforeTax ?? grossRev - totDed);
+                  const tPct = Number(reportData.taxPercent ?? appState.taxPercent ?? 0);
+                  const tAmt = Number(reportData.taxAmount ?? 0);
+                  const netP = Number(reportData.netProfit ?? pbt - tAmt);
+                  const margin = grossRev > 0 ? (netP / grossRev) * 100 : 0;
+                  const netProfitPayload: PrintPayload = {
+                    kind: 'net_profit_report',
+                    lang: docLang,
+                    brand,
+                    fromDate: repFrom,
+                    toDate: repTo,
+                    whatsappPhone: appState.hotelPhone,
+                    fileName: `net-profit-${repFrom}-to-${repTo}.png`,
+                    grossRevenue: grossRev,
+                    activeAdvanceTotal: Number(reportData.activeAdvanceTotal || 0),
+                    totalExpenses: totExp,
+                    totalSalaries: totSal,
+                    totalAdvances: totAdv,
+                    totalDeductions: totDed,
+                    profitBeforeTax: pbt,
+                    taxPercent: tPct,
+                    taxAmount: tAmt,
+                    netProfit: netP,
+                    expensesByCategory: reportData.expensesByCategory || [],
+                    employeesCount: (appState.employees || []).length,
+                    netMarginPercent: margin,
+                  };
+                  return (
                     <button
                       type="button"
-                      onClick={() => {
-                        const grossRev = Number(reportData.grandTotalAmount || 0);
-                        const totExp = Number(reportData.totalExpenses || 0);
-                        const totSal = Number(reportData.totalSalaries || 0);
-                        const totAdv = Number(reportData.totalAdvances || 0);
-                        const totDed = totExp + totSal + totAdv;
-                        const pbt = Number(reportData.profitBeforeTax ?? grossRev - totDed);
-                        const tPct = Number(reportData.taxPercent ?? appState.taxPercent ?? 0);
-                        const tAmt = Number(reportData.taxAmount ?? 0);
-                        const netP = Number(reportData.netProfit ?? pbt - tAmt);
-                        const margin = grossRev > 0 ? (netP / grossRev) * 100 : 0;
-                        onPrint({
-                          kind: 'net_profit_report',
-                          lang: docLang,
-                          brand,
-                          fromDate: repFrom,
-                          toDate: repTo,
-                          grossRevenue: grossRev,
-                          activeAdvanceTotal: Number(reportData.activeAdvanceTotal || 0),
-                          totalExpenses: totExp,
-                          totalSalaries: totSal,
-                          totalAdvances: totAdv,
-                          totalDeductions: totDed,
-                          profitBeforeTax: pbt,
-                          taxPercent: tPct,
-                          taxAmount: tAmt,
-                          netProfit: netP,
-                          expensesByCategory: reportData.expensesByCategory || [],
-                          employeesCount: (appState.employees || []).length,
-                          netMarginPercent: margin,
-                        });
-                      }}
-                      className="btn-grad-secondary px-4 py-2 text-xs min-h-[36px] whitespace-nowrap"
+                      onClick={() => (onExport || onPrint)(netProfitPayload)}
+                      aria-label={t.exportPreviewBtn}
+                      title={t.exportPreviewBtn}
+                      className="btn-grad-primary px-3.5 sm:px-4 py-2 text-xs min-h-[36px] whitespace-nowrap inline-flex items-center justify-center gap-1.5"
                     >
-                      <Printer className="w-3.5 h-3.5" />
-                      <span>{t.print}</span>
+                      <FileOutput className="w-3.5 h-3.5 shrink-0" />
+                      <span>{t.exportPreviewBtn}</span>
                     </button>
-                    <button
-                      type="button"
-                      onClick={async () => {
-                        const grossRev = Number(reportData.grandTotalAmount || 0);
-                        const totExp = Number(reportData.totalExpenses || 0);
-                        const totSal = Number(reportData.totalSalaries || 0);
-                        const totAdv = Number(reportData.totalAdvances || 0);
-                        const totDed = totExp + totSal + totAdv;
-                        const pbt = Number(reportData.profitBeforeTax ?? grossRev - totDed);
-                        const tPct = Number(reportData.taxPercent ?? appState.taxPercent ?? 0);
-                        const tAmt = Number(reportData.taxAmount ?? 0);
-                        const netP = Number(reportData.netProfit ?? pbt - tAmt);
-                        const ok = await captureElementToPngAndShare(
-                          netProfitCaptureRef.current,
-                          `net-profit-${repFrom}-to-${repTo}.png`,
-                          appState.hotelPhone,
-                          {
-                            brand,
-                            lang: docLang,
-                            logoOnly: true,
-                            title: docI18n.t.printNetProfitHeader,
-                            subtitle: docI18n.tf('printPeriodLine', {
-                              from: repFrom,
-                              to: repTo,
-                            }),
-                            headers: [
-                              docI18n.t.acctIncomeStatementTitle,
-                              docI18n.t.printColAmount,
-                            ],
-                            rows: [
-                              [
-                                docI18n.t.acctGrossRevenue,
-                                `+ ${grossRev.toLocaleString()} ${docI18n.t.currencyIqd}`,
-                              ],
-                              [
-                                docI18n.t.acctTotalExpenses,
-                                `- ${totExp.toLocaleString()} ${docI18n.t.currencyIqd}`,
-                              ],
-                              [
-                                docI18n.t.acctTotalSalaries,
-                                `- ${totSal.toLocaleString()} ${docI18n.t.currencyIqd}`,
-                              ],
-                              [
-                                docI18n.t.acctTotalAdvances,
-                                `- ${totAdv.toLocaleString()} ${docI18n.t.currencyIqd}`,
-                              ],
-                              [
-                                docI18n.t.acctProfitBeforeTax,
-                                `${pbt.toLocaleString()} ${docI18n.t.currencyIqd}`,
-                              ],
-                              [
-                                docI18n.tf('acctTaxDeducted', { rate: tPct }),
-                                `- ${tAmt.toLocaleString()} ${docI18n.t.currencyIqd}`,
-                              ],
-                            ],
-                            footerRow: [
-                              docI18n.t.acctFinalNetProfit,
-                              `${netP.toLocaleString()} ${docI18n.t.currencyIqd}`,
-                            ],
-                          }
-                        );
-                        if (!ok) showAlert(t.error, t.errGenericOp, 'error');
-                      }}
-                      className="btn-grad-success px-4 py-2 text-xs min-h-[36px] whitespace-nowrap"
-                    >
-                      <Share2 className="w-3.5 h-3.5" />
-                      <span>{t.adminSharePngBtn}</span>
-                    </button>
-                  </>
-                )}
+                  );
+                })()}
               </div>
             </div>
 
@@ -3888,326 +3797,6 @@ export const AdminConsole: React.FC<Props> = ({
         </div>
       )}
 
-      {/* Off-screen PNG capture templates for Revenue, Employee Profits & Net Profit Reports (with Vector Charts) */}
-      {reportData && (
-        <div className="fixed -left-[9999px] top-0 pointer-events-none" aria-hidden="true">
-          <div ref={reportCaptureRef} dir={docI18n.dir} lang={docLang} className="report-capture-card space-y-3">
-            <UnifiedPrintHeader
-              lang={docLang}
-              brand={brand}
-              title={docI18n.t.printCheckoutHeader}
-              subtitle={docI18n.tf('printPeriodLine', { from: repFrom, to: repTo })}
-              compact
-              logoOnly
-            />
-            <div className="grid grid-cols-2 gap-3">
-              <VerticalColumnChart
-                printMode
-                title={docI18n.t.chartPaymentMixTitle}
-                currencySuffix={docI18n.t.currencyIqd}
-                emptyLabel={docI18n.t.expNoExpenses}
-                items={PAYMENT_KEYS.map((k, idx) => ({
-                  label: docI18n.trPayment(k),
-                  value: Number(reportData.paymentSummary?.[k] || 0),
-                  color: CHART_PALETTE[idx % CHART_PALETTE.length],
-                }))}
-              />
-              <VerticalColumnChart
-                printMode
-                title={docI18n.t.chartRevenueByRoomTitle}
-                currencySuffix={docI18n.t.currencyIqd}
-                emptyLabel={docI18n.t.expNoExpenses}
-                items={reportData.rooms
-                  .filter((r) => r.totalAmount > 0)
-                  .sort((a, b) => b.totalAmount - a.totalAmount)
-                  .slice(0, 6)
-                  .map((r, idx) => ({
-                    label: `${docI18n.t.publicRoomUnit} ${r.room}`,
-                    value: Number(r.totalAmount || 0),
-                    color: CHART_PALETTE[idx % CHART_PALETTE.length],
-                  }))}
-              />
-            </div>
-            <table className="w-full border-collapse text-xs text-center">
-              <thead>
-                <tr className="bg-slate-900 text-white">
-                  <th className="p-2 border border-slate-900">
-                    {docI18n.t.adminColRoomShort}
-                  </th>
-                  <th className="p-2 border border-slate-900">
-                    {docI18n.t.adminColOccShort}
-                  </th>
-                  <th className="p-2 border border-slate-900">
-                    {docI18n.t.adminColAmtShort}
-                  </th>
-                </tr>
-              </thead>
-              <tbody>
-                {reportData.rooms.map((row) => (
-                  <tr key={row.room}>
-                    <td className="p-2 border border-slate-300 font-bold">{row.room}</td>
-                    <td className="p-2 border border-slate-300 tabular-nums">{row.count}</td>
-                    <td className="p-2 border border-slate-300 tabular-nums">
-                      {row.totalAmount.toLocaleString()} {docI18n.t.currencyDinar}
-                    </td>
-                  </tr>
-                ))}
-              </tbody>
-              <tfoot>
-                <tr className="bg-slate-200 font-extrabold">
-                  <td className="p-2 border border-slate-400">
-                    {docI18n.t.adminTotalShort}
-                  </td>
-                  <td className="p-2 border border-slate-400 tabular-nums">
-                    {reportData.grandTotalCount}
-                  </td>
-                  <td className="p-2 border border-slate-400 tabular-nums">
-                    {reportData.grandTotalAmount.toLocaleString()} {docI18n.t.currencyDinar}
-                  </td>
-                </tr>
-              </tfoot>
-            </table>
-          </div>
-
-          <div ref={employeeReportCaptureRef} dir={docI18n.dir} lang={docLang} className="report-capture-card space-y-3">
-            <UnifiedPrintHeader
-              lang={docLang}
-              brand={brand}
-              title={docI18n.t.printEmpProfitsHeader}
-              subtitle={docI18n.tf('printPeriodLine', { from: repFrom, to: repTo })}
-              compact
-              logoOnly
-            />
-            <div className="grid grid-cols-3 gap-2 text-center text-xs">
-              <div className="border border-slate-300 rounded-lg p-2 bg-slate-50">
-                <div className="font-bold text-slate-600">{docI18n.t.adminActiveStaffKpi}</div>
-                <div className="font-extrabold tabular-nums mt-0.5">
-                  {(reportData.employees || []).length}
-                </div>
-              </div>
-              <div className="border border-slate-300 rounded-lg p-2 bg-slate-50">
-                <div className="font-bold text-slate-600">{docI18n.t.adminTotalOpsKpi}</div>
-                <div className="font-extrabold tabular-nums mt-0.5">
-                  {reportData.grandTotalCount}
-                </div>
-              </div>
-              <div className="border border-emerald-600 rounded-lg p-2 bg-emerald-50 text-emerald-900">
-                <div className="font-bold">{docI18n.t.adminTotalProfitsKpi}</div>
-                <div className="font-extrabold tabular-nums mt-0.5">
-                  {reportData.grandTotalAmount.toLocaleString()} {docI18n.t.currencyIqd}
-                </div>
-              </div>
-            </div>
-            <VerticalColumnChart
-              printMode
-              title={docI18n.t.chartEmpPerformanceTitle}
-              currencySuffix={docI18n.t.currencyIqd}
-              primaryLegend={docI18n.t.printColEmpEarned}
-              secondaryLegend={docI18n.trPayment('نقدي')}
-              emptyLabel={docI18n.t.adminNoEmpProfits}
-              items={(reportData.employees || []).map((emp) => ({
-                label: emp.name,
-                value: Number(emp.totalAmount || 0),
-                color: '#2563eb',
-                secondaryValue: Number(emp.byPayment?.['نقدي'] || 0),
-                secondaryColor: '#10b981',
-              }))}
-            />
-            <table className="w-full border-collapse text-xs text-center">
-              <thead>
-                <tr className="bg-slate-900 text-white">
-                  <th className="p-2 border border-slate-900 w-10">#</th>
-                  <th className="p-2 border border-slate-900">{docI18n.t.printColEmpName}</th>
-                  <th className="p-2 border border-slate-900">{docI18n.t.printColEmpOps}</th>
-                  <th className="p-2 border border-slate-900">{docI18n.trPayment('نقدي')}</th>
-                  <th className="p-2 border border-slate-900">{docI18n.t.printColEmpOtherPay}</th>
-                  <th className="p-2 border border-slate-900">{docI18n.t.acctEmpSalaryCol}</th>
-                  <th className="p-2 border border-slate-900">{docI18n.t.acctEmpAdvancesCol}</th>
-                  <th className="p-2 border border-slate-900">{docI18n.t.acctEmpLeavesCol}</th>
-                  <th className="p-2 border border-slate-900">{docI18n.t.printColEmpEarned}</th>
-                </tr>
-              </thead>
-              <tbody>
-                {(reportData.employees || []).map((emp, idx) => {
-                  const cashVal = Number(emp.byPayment?.['نقدي'] || 0);
-                  const otherVal = Math.max(0, emp.totalAmount - cashVal);
-                  return (
-                    <tr key={emp.name}>
-                      <td className="p-2 border border-slate-300 tabular-nums font-semibold text-slate-600">
-                        {idx + 1}
-                      </td>
-                      <td className="p-2 border border-slate-300 font-bold">{emp.name}</td>
-                      <td className="p-2 border border-slate-300 tabular-nums">{emp.count}</td>
-                      <td className="p-2 border border-slate-300 tabular-nums">
-                        {cashVal.toLocaleString()} {docI18n.t.currencyIqd}
-                      </td>
-                      <td className="p-2 border border-slate-300 tabular-nums">
-                        {otherVal.toLocaleString()} {docI18n.t.currencyIqd}
-                      </td>
-                      <td className="p-2 border border-slate-300 tabular-nums">
-                        {Number(emp.salary || 0).toLocaleString()} {docI18n.t.currencyIqd}
-                      </td>
-                      <td className="p-2 border border-slate-300 tabular-nums">
-                        {Number(emp.advancesTotal || 0).toLocaleString()} {docI18n.t.currencyIqd}
-                      </td>
-                      <td className="p-2 border border-slate-300 tabular-nums">
-                        {Number(emp.leaveDaysTotal || 0)}
-                      </td>
-                      <td className="p-2 border border-slate-300 tabular-nums font-extrabold text-emerald-800">
-                        {emp.totalAmount.toLocaleString()} {docI18n.t.currencyDinar}
-                      </td>
-                    </tr>
-                  );
-                })}
-              </tbody>
-              <tfoot>
-                {(() => {
-                  const empList = reportData.employees || [];
-                  const totalCash = empList.reduce(
-                    (sum, emp) => sum + Number(emp.byPayment?.['نقدي'] || 0),
-                    0
-                  );
-                  const totalOther = Math.max(0, reportData.grandTotalAmount - totalCash);
-                  const totalSal = empList.reduce((sum, emp) => sum + Number(emp.salary || 0), 0);
-                  const totalAdv = empList.reduce(
-                    (sum, emp) => sum + Number(emp.advancesTotal || 0),
-                    0
-                  );
-                  const totalLeaves = empList.reduce(
-                    (sum, emp) => sum + Number(emp.leaveDaysTotal || 0),
-                    0
-                  );
-                  return (
-                    <tr className="bg-slate-200 font-extrabold">
-                      <td colSpan={2} className="p-2 border border-slate-400">
-                        {docI18n.t.printGrandTotalLabel}
-                      </td>
-                      <td className="p-2 border border-slate-400 tabular-nums">
-                        {reportData.grandTotalCount}
-                      </td>
-                      <td className="p-2 border border-slate-400 tabular-nums">
-                        {totalCash.toLocaleString()} {docI18n.t.currencyIqd}
-                      </td>
-                      <td className="p-2 border border-slate-400 tabular-nums">
-                        {totalOther.toLocaleString()} {docI18n.t.currencyIqd}
-                      </td>
-                      <td className="p-2 border border-slate-400 tabular-nums">
-                        {totalSal.toLocaleString()} {docI18n.t.currencyIqd}
-                      </td>
-                      <td className="p-2 border border-slate-400 tabular-nums">
-                        {totalAdv.toLocaleString()} {docI18n.t.currencyIqd}
-                      </td>
-                      <td className="p-2 border border-slate-400 tabular-nums">{totalLeaves}</td>
-                      <td className="p-2 border border-slate-400 tabular-nums text-emerald-900">
-                        {reportData.grandTotalAmount.toLocaleString()} {docI18n.t.currencyDinar}
-                      </td>
-                    </tr>
-                  );
-                })()}
-              </tfoot>
-            </table>
-          </div>
-
-          <div ref={netProfitCaptureRef} dir={docI18n.dir} lang={docLang} className="report-capture-card space-y-3">
-            <UnifiedPrintHeader
-              lang={docLang}
-              brand={brand}
-              title={docI18n.t.printNetProfitHeader}
-              subtitle={docI18n.tf('printPeriodLine', { from: repFrom, to: repTo })}
-              compact
-              logoOnly
-            />
-            {(() => {
-              const grossRev = Number(reportData.grandTotalAmount || 0);
-              const totExp = Number(reportData.totalExpenses || 0);
-              const totSal = Number(reportData.totalSalaries || 0);
-              const totAdv = Number(reportData.totalAdvances || 0);
-              const totDed = totExp + totSal + totAdv;
-              const pbt = Number(reportData.profitBeforeTax ?? grossRev - totDed);
-              const tPct = Number(reportData.taxPercent ?? appState.taxPercent ?? 0);
-              const tAmt = Number(reportData.taxAmount ?? 0);
-              const netP = Number(reportData.netProfit ?? pbt - tAmt);
-              return (
-                <>
-                  <ProfitBridgeChart
-                    printMode
-                    title={docI18n.t.chartNetProfitBridgeTitle}
-                    currencySuffix={docI18n.t.currencyIqd}
-                    bars={[
-                      { label: docI18n.t.acctGrossRevenue, value: grossRev, color: '#2563eb' },
-                      { label: docI18n.t.acctTotalExpenses, value: totExp, color: '#e11d48' },
-                      { label: docI18n.t.acctTotalSalaries, value: totSal, color: '#f97316' },
-                      { label: docI18n.t.acctTotalAdvances, value: totAdv, color: '#f59e0b' },
-                      { label: docI18n.tf('acctTaxDeducted', { rate: tPct }), value: tAmt, color: '#64748b' },
-                      { label: docI18n.t.acctFinalNetProfit, value: netP, color: netP >= 0 ? '#10b981' : '#e11d48' },
-                    ]}
-                  />
-                  <table className="w-full border-collapse text-xs">
-                    <tbody>
-                      <tr className="bg-slate-50">
-                        <td className="p-2 border border-slate-300 font-bold">
-                          {docI18n.t.acctGrossRevenue}
-                        </td>
-                        <td className="p-2 border border-slate-300 text-end font-extrabold text-emerald-800 tabular-nums">
-                          + {grossRev.toLocaleString()} {docI18n.t.currencyIqd}
-                        </td>
-                      </tr>
-                      <tr>
-                        <td className="p-2 border border-slate-300 font-semibold">
-                          {docI18n.t.acctTotalExpenses}
-                        </td>
-                        <td className="p-2 border border-slate-300 text-end font-bold text-rose-700 tabular-nums">
-                          - {totExp.toLocaleString()} {docI18n.t.currencyIqd}
-                        </td>
-                      </tr>
-                      <tr>
-                        <td className="p-2 border border-slate-300 font-semibold">
-                          {docI18n.t.acctTotalSalaries}
-                        </td>
-                        <td className="p-2 border border-slate-300 text-end font-bold text-rose-700 tabular-nums">
-                          - {totSal.toLocaleString()} {docI18n.t.currencyIqd}
-                        </td>
-                      </tr>
-                      <tr>
-                        <td className="p-2 border border-slate-300 font-semibold">
-                          {docI18n.t.acctTotalAdvances}
-                        </td>
-                        <td className="p-2 border border-slate-300 text-end font-bold text-rose-700 tabular-nums">
-                          - {totAdv.toLocaleString()} {docI18n.t.currencyIqd}
-                        </td>
-                      </tr>
-                      <tr className="bg-slate-100 font-extrabold">
-                        <td className="p-2 border border-slate-400">
-                          {docI18n.t.acctProfitBeforeTax}
-                        </td>
-                        <td className="p-2 border border-slate-400 text-end tabular-nums">
-                          {pbt.toLocaleString()} {docI18n.t.currencyIqd}
-                        </td>
-                      </tr>
-                      <tr>
-                        <td className="p-2 border border-slate-300 font-semibold text-amber-800">
-                          {docI18n.tf('acctTaxDeducted', { rate: tPct })}
-                        </td>
-                        <td className="p-2 border border-slate-300 text-end font-bold text-amber-800 tabular-nums">
-                          - {tAmt.toLocaleString()} {docI18n.t.currencyIqd}
-                        </td>
-                      </tr>
-                      <tr className="bg-slate-900 text-white font-extrabold text-sm">
-                        <td className="p-2.5 border border-slate-900">
-                          {docI18n.t.acctFinalNetProfit}
-                        </td>
-                        <td className="p-2.5 border border-slate-900 text-end tabular-nums">
-                          {netP.toLocaleString()} {docI18n.t.currencyIqd}
-                        </td>
-                      </tr>
-                    </tbody>
-                  </table>
-                </>
-              );
-            })()}
-          </div>
-        </div>
-      )}
     </div>
   );
 };

@@ -1,15 +1,13 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { Printer, ScrollText, Search, Share2, Trash2, X } from 'lucide-react';
-import { type AppLanguage, getI18nForLang, useI18n } from '../lib/i18n';
-import { captureElementToPngAndShare } from '../lib/utils';
+import { FileOutput, Printer, ScrollText, Search, Trash2, X } from 'lucide-react';
+import { getI18nForLang, useI18n } from '../lib/i18n';
 import type {
   EmployeePublic,
   ExpenseRecord,
   HotelBrandInfo,
   VoucherRecord,
 } from '../types';
-import { type PrintPayload, UnifiedPrintHeader } from './PrintSheet';
-import { DocumentLangSelector } from './ShellComponents';
+import type { PrintPayload } from './PrintSheet';
 
 interface VouchersModalProps {
   open: boolean;
@@ -30,6 +28,8 @@ interface VouchersModalProps {
   }) => Promise<VoucherRecord | null>;
   onDeleteVoucher: (voucherId: string, linkedExpenseId?: string) => Promise<void>;
   onPrint: (payload: PrintPayload) => void;
+  onExport?: (payload: PrintPayload) => void;
+  onShare?: (payload: PrintPayload, opts?: { fileName?: string; whatsappPhone?: string }) => void;
   showAlert: (title: string, msg: string, tone: 'info' | 'success' | 'warn' | 'error') => void;
 }
 
@@ -54,10 +54,12 @@ export const VouchersModal: React.FC<VouchersModalProps> = ({
   onAddVoucher,
   onDeleteVoucher,
   onPrint,
+  onExport,
+  onShare: _onShare,
   showAlert,
 }) => {
   const { t, lang } = useI18n();
-  const [docLang, setDocLang] = useState<AppLanguage>(lang);
+  const docLang = lang;
   const [partyName, setPartyName] = useState('');
   const [catChoice, setCatChoice] = useState<string>('__NEW__');
   const [newCatName, setNewCatName] = useState('');
@@ -68,11 +70,6 @@ export const VouchersModal: React.FC<VouchersModalProps> = ({
   const [periodFilter, setPeriodFilter] = useState<'month' | 'all'>('month');
   const [searchQuery, setSearchQuery] = useState('');
   const autoSelectedRef = useRef(false);
-  const captureRef = useRef<HTMLDivElement>(null);
-
-  useEffect(() => {
-    setDocLang(lang);
-  }, [lang]);
 
   const docI18n = getI18nForLang(docLang);
 
@@ -242,76 +239,28 @@ export const VouchersModal: React.FC<VouchersModalProps> = ({
           </div>
 
           <div className="flex flex-wrap items-center gap-2">
-            <DocumentLangSelector value={docLang} onChange={setDocLang} compact />
             <button
               type="button"
-              onClick={() =>
-                onPrint({
+              onClick={() => {
+                const payload: PrintPayload = {
                   kind: 'vouchers_archive_report',
                   lang: docLang,
                   brand,
                   periodLabel: docPeriodLabel,
+                  periodKind: periodFilter,
+                  whatsappPhone: brand.hotelPhone,
+                  fileName: `vouchers-archive-${periodFilter}-${todayIso()}.png`,
                   totalAmount,
                   vouchers: filteredVouchers,
-                })
-              }
-              className="btn-grad-secondary px-3.5 py-2 text-xs min-h-[36px] whitespace-nowrap"
-            >
-              <Printer className="w-3.5 h-3.5" />
-              <span>{t.vchArchivePrintBtn}</span>
-            </button>
-            <button
-              type="button"
-              onClick={async () => {
-                const ok = await captureElementToPngAndShare(
-                  captureRef.current,
-                  `vouchers-archive-${periodFilter}-${todayIso()}.png`,
-                  brand.hotelPhone,
-                  {
-                    brand,
-                    lang: docLang,
-                    logoOnly: true,
-                    title: docI18n.t.printVouchersArchiveHeader,
-                    subtitle: docPeriodLabel,
-                    summaryBoxes: [
-                      {
-                        label: docI18n.t.vchTotalKpi,
-                        value: `${totalAmount.toLocaleString()} ${docI18n.t.currencyIqd}`,
-                      },
-                      {
-                        label: docI18n.tf('vchArchiveTitle', { count: filteredVouchers.length }),
-                        value: String(filteredVouchers.length),
-                      },
-                    ],
-                    headers: [
-                      docI18n.t.vchNumberCol,
-                      docI18n.t.vchPartyLabel,
-                      docI18n.t.expSelectCategoryLabel,
-                      docI18n.t.printColAmount,
-                      docI18n.t.expDateLabel,
-                    ],
-                    rows: filteredVouchers.map((v) => [
-                      v.voucherNumber,
-                      v.partyName,
-                      v.category,
-                      `${Math.round(Number(v.amount || 0)).toLocaleString()} ${docI18n.t.currencyIqd}`,
-                      v.voucherDate,
-                    ]),
-                    footerRow: [
-                      docI18n.t.printGrandTotalLabel,
-                      String(filteredVouchers.length),
-                      '—',
-                      `${totalAmount.toLocaleString()} ${docI18n.t.currencyDinar}`,
-                      docPeriodLabel,
-                    ],
-                  }
-                );
-                if (!ok) showAlert(t.error, t.errGenericOp, 'error');
+                };
+                (onExport || onPrint)(payload);
               }}
-              className="btn-grad-success px-3.5 py-2 text-xs min-h-[36px] whitespace-nowrap"
+              aria-label={t.exportPreviewBtn}
+              title={t.exportPreviewBtn}
+              className="btn-grad-primary px-3.5 py-2 min-h-[36px] text-xs whitespace-nowrap inline-flex items-center justify-center gap-1.5"
             >
-              <Share2 className="w-3.5 h-3.5" />
-              <span>{t.adminSharePngBtn}</span>
+              <FileOutput className="w-3.5 h-3.5 shrink-0" />
+              <span>{t.exportPreviewBtn}</span>
             </button>
           </div>
         </div>
@@ -571,66 +520,6 @@ export const VouchersModal: React.FC<VouchersModalProps> = ({
         </div>
       </div>
 
-      {/* Off-screen PNG Capture Card */}
-      <div className="fixed -left-[9999px] top-0 pointer-events-none" aria-hidden="true">
-        <div ref={captureRef} dir={docI18n.dir} lang={docLang} className="report-capture-card space-y-3">
-          <UnifiedPrintHeader
-            lang={docLang}
-            brand={brand}
-            title={docI18n.t.printVouchersArchiveHeader}
-            subtitle={docPeriodLabel}
-            compact
-            logoOnly
-          />
-          <div className="grid grid-cols-2 gap-2 text-center text-xs">
-            <div className="border border-slate-300 rounded-lg p-2 bg-slate-50">
-              <div className="font-bold text-slate-600">
-                {docI18n.tf('vchArchiveTitle', { count: filteredVouchers.length })}
-              </div>
-              <div className="font-extrabold tabular-nums mt-0.5">{filteredVouchers.length}</div>
-            </div>
-            <div className="border border-indigo-400 rounded-lg p-2 bg-indigo-50 text-indigo-950">
-              <div className="font-bold">{docI18n.t.vchTotalKpi}</div>
-              <div className="font-extrabold tabular-nums mt-0.5">
-                {totalAmount.toLocaleString()} {docI18n.t.currencyIqd}
-              </div>
-            </div>
-          </div>
-
-          <table className="w-full border-collapse text-xs text-center">
-            <thead>
-              <tr className="bg-slate-900 text-white">
-                <th className="p-2 border border-slate-900">{docI18n.t.vchNumberCol}</th>
-                <th className="p-2 border border-slate-900 text-start">
-                  {docI18n.t.vchPartyLabel}
-                </th>
-                <th className="p-2 border border-slate-900 text-start">
-                  {docI18n.t.expSelectCategoryLabel}
-                </th>
-                <th className="p-2 border border-slate-900">{docI18n.t.printColAmount}</th>
-                <th className="p-2 border border-slate-900">{docI18n.t.expDateLabel}</th>
-              </tr>
-            </thead>
-            <tbody>
-              {filteredVouchers.map((v) => (
-                <tr key={v.id}>
-                  <td className="p-2 border border-slate-300 font-mono-nums font-bold">
-                    {v.voucherNumber}
-                  </td>
-                  <td className="p-2 border border-slate-300 text-start font-bold">
-                    {v.partyName}
-                  </td>
-                  <td className="p-2 border border-slate-300 text-start">{v.category}</td>
-                  <td className="p-2 border border-slate-300 tabular-nums font-extrabold text-indigo-900">
-                    {Math.round(Number(v.amount || 0)).toLocaleString()} {docI18n.t.currencyDinar}
-                  </td>
-                  <td className="p-2 border border-slate-300 tabular-nums">{v.voucherDate}</td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
-        </div>
-      </div>
     </div>
   );
 };

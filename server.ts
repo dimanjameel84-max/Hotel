@@ -138,6 +138,8 @@ async function startServer() {
             base === 'version.json'
           ) {
             res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate');
+          } else if (filePath.includes(`${path.sep}assets${path.sep}`)) {
+            res.setHeader('Cache-Control', 'public, max-age=31536000, immutable');
           } else if (base === 'favicon.ico') {
             res.setHeader('Content-Type', 'image/x-icon');
             res.setHeader('Cache-Control', 'public, max-age=86400, must-revalidate');

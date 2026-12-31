@@ -106,14 +106,17 @@ export async function saveAppSnapshot(hotelId: string, state: AppStateResponse):
   if (!hotelId) return;
   const key = `${hotelId}::app`;
   const entry = { key, value: state, cachedAt: Date.now() };
-  memoryFallbackSnapshots.set(key, entry);
   const db = await openOfflineDb();
-  if (!db) return;
+  if (!db) {
+    memoryFallbackSnapshots.set(key, entry);
+    return;
+  }
   try {
     const tx = db.transaction(STORE_SNAPSHOTS, 'readwrite');
     await idbReq(tx.objectStore(STORE_SNAPSHOTS).put(entry));
+    memoryFallbackSnapshots.delete(key);
   } catch {
-    // ignore quota errors gracefully
+    memoryFallbackSnapshots.set(key, entry);
   }
 }
 
@@ -139,14 +142,17 @@ export async function savePublicSnapshot(hotelId: string, state: PublicStateResp
   if (!hotelId) return;
   const key = `${hotelId}::public`;
   const entry = { key, value: state, cachedAt: Date.now() };
-  memoryFallbackSnapshots.set(key, entry);
   const db = await openOfflineDb();
-  if (!db) return;
+  if (!db) {
+    memoryFallbackSnapshots.set(key, entry);
+    return;
+  }
   try {
     const tx = db.transaction(STORE_SNAPSHOTS, 'readwrite');
     await idbReq(tx.objectStore(STORE_SNAPSHOTS).put(entry));
+    memoryFallbackSnapshots.delete(key);
   } catch {
-    // ignore quota errors gracefully
+    memoryFallbackSnapshots.set(key, entry);
   }
 }
 
@@ -209,11 +215,23 @@ export async function listOperations(hotelId?: string): Promise<OfflineOperation
 
 export async function clearSyncedOperations(hotelId?: string): Promise<void> {
   const ops = await listOperations(hotelId);
-  for (const op of ops) {
-    if (op.status === 'synced') {
-      await removeOperation(op.id);
-    }
+  const syncedIds = ops.filter((op) => op.status === 'synced').map((op) => op.id);
+  if (syncedIds.length === 0) return;
+  for (const id of syncedIds) {
+    memoryFallbackOutbox.delete(id);
   }
+  const db = await openOfflineDb();
+  if (!db) return;
+  await new Promise<void>((resolve, reject) => {
+    const tx = db.transaction(STORE_OUTBOX, 'readwrite');
+    const store = tx.objectStore(STORE_OUTBOX);
+    for (const id of syncedIds) {
+      store.delete(id);
+    }
+    tx.oncomplete = () => resolve();
+    tx.onerror = () => reject(tx.error);
+    tx.onabort = () => reject(tx.error);
+  });
 }
 
 export async function saveOfflineMedia(rec: OfflineMediaRecord): Promise<void> {
@@ -270,14 +288,17 @@ export async function saveArchiveSnapshot<T>(hotelId: string, docs: T[]): Promis
   if (!hotelId) return;
   const key = `${hotelId}::archive`;
   const entry = { key, value: docs, cachedAt: Date.now() };
-  memoryFallbackSnapshots.set(key, entry);
   const db = await openOfflineDb();
-  if (!db) return;
+  if (!db) {
+    memoryFallbackSnapshots.set(key, entry);
+    return;
+  }
   try {
     const tx = db.transaction(STORE_SNAPSHOTS, 'readwrite');
     await idbReq(tx.objectStore(STORE_SNAPSHOTS).put(entry));
+    memoryFallbackSnapshots.delete(key);
   } catch {
-    // ignore quota errors gracefully
+    memoryFallbackSnapshots.set(key, entry);
   }
 }
 
@@ -305,14 +326,17 @@ export async function saveOfflineAuthCache(hotelId: string, cache: OfflineAuthCa
   if (!hotelId) return;
   const key = `${hotelId}::auth_cache`;
   const entry = { key, value: cache, cachedAt: Date.now() };
-  memoryFallbackSnapshots.set(key, entry);
   const db = await openOfflineDb();
-  if (!db) return;
+  if (!db) {
+    memoryFallbackSnapshots.set(key, entry);
+    return;
+  }
   try {
     const tx = db.transaction(STORE_SNAPSHOTS, 'readwrite');
     await idbReq(tx.objectStore(STORE_SNAPSHOTS).put(entry));
+    memoryFallbackSnapshots.delete(key);
   } catch {
-    // ignore quota errors gracefully
+    memoryFallbackSnapshots.set(key, entry);
   }
 }
 

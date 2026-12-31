@@ -1,12 +1,18 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { Lock, Pencil, Printer, Receipt, Share2, Trash2, X } from 'lucide-react';
+import { FileOutput, Lock, Pencil, Receipt, Trash2, X } from 'lucide-react';
 import { api } from '../lib/api';
-import { type AppLanguage, getI18nForLang, useI18n } from '../lib/i18n';
-import { captureElementToPngAndShare } from '../lib/utils';
+import { getI18nForLang, useI18n } from '../lib/i18n';
+import {
+  getPinAttemptMessage,
+  getPinAttemptStatus,
+  isInvalidPinError,
+  recordPinFailure,
+  recordPinSuccess,
+  usePinAttemptStatus,
+} from '../lib/pinAttemptLimiter';
 import type { ExpenseCategorySummary, ExpenseRecord, HotelBrandInfo } from '../types';
 import { CHART_PALETTE, DonutBreakdownChart } from './FinancialCharts';
-import { type PrintPayload, UnifiedPrintHeader } from './PrintSheet';
-import { DocumentLangSelector } from './ShellComponents';
+import type { PrintPayload } from './PrintSheet';
 
 interface ExpensesModalProps {
   open: boolean;
@@ -32,6 +38,8 @@ interface ExpensesModalProps {
   ) => Promise<boolean>;
   onDeleteExpense: (expenseId: string) => Promise<void>;
   onPrint: (payload: PrintPayload) => void;
+  onExport?: (payload: PrintPayload) => void;
+  onShare?: (payload: PrintPayload, opts?: { fileName?: string; whatsappPhone?: string }) => void;
   showAlert: (title: string, msg: string, tone: 'info' | 'success' | 'warn' | 'error') => void;
 }
 
@@ -55,10 +63,12 @@ export const ExpensesModal: React.FC<ExpensesModalProps> = ({
   onUpdateExpense,
   onDeleteExpense,
   onPrint,
+  onExport,
+  onShare: _onShare,
   showAlert,
 }) => {
   const { t, lang } = useI18n();
-  const [docLang, setDocLang] = useState<AppLanguage>(lang);
+  const docLang = lang;
   const [catChoice, setCatChoice] = useState<string>('__NEW__');
   const [newCatName, setNewCatName] = useState('');
   const [amountInput, setAmountInput] = useState('');
@@ -67,7 +77,6 @@ export const ExpensesModal: React.FC<ExpensesModalProps> = ({
   const [fromDate, setFromDate] = useState(firstDayOfMonthIso());
   const [toDate, setToDate] = useState(todayIso());
   const autoSelectedRef = useRef(false);
-  const captureRef = useRef<HTMLDivElement>(null);
 
   // Edit expense state
   const [editTarget, setEditTarget] = useState<{
@@ -83,11 +92,8 @@ export const ExpensesModal: React.FC<ExpensesModalProps> = ({
   const [deleteTarget, setDeleteTarget] = useState<ExpenseRecord | null>(null);
   const [adminPinInput, setAdminPinInput] = useState('');
   const [pinVerifying, setPinVerifying] = useState(false);
+  const adminDeletePinStatus = usePinAttemptStatus('verify', '__ADMIN__');
   const [pinError, setPinError] = useState('');
-
-  useEffect(() => {
-    setDocLang(lang);
-  }, [lang]);
 
   const docI18n = getI18nForLang(docLang);
 
@@ -216,6 +222,11 @@ export const ExpensesModal: React.FC<ExpensesModalProps> = ({
   const handleConfirmPinDelete = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!deleteTarget) return;
+    const liveStatus = getPinAttemptStatus('verify', '__ADMIN__');
+    if (liveStatus.isDisabled) {
+      setPinError(getPinAttemptMessage(liveStatus, lang));
+      return;
+    }
     const pin = adminPinInput.trim();
     if (!pin) {
       setPinError(t.expDeletePinInvalidMsg);
@@ -225,12 +236,22 @@ export const ExpensesModal: React.FC<ExpensesModalProps> = ({
     setPinError('');
     try {
       await api.verifyActor('__ADMIN__', pin);
+      recordPinSuccess('verify', '__ADMIN__');
       const id = deleteTarget.id;
       setDeleteTarget(null);
       setAdminPinInput('');
       await onDeleteExpense(id);
-    } catch {
-      setPinError(t.expDeletePinInvalidMsg);
+    } catch (err) {
+      if (isInvalidPinError(err)) {
+        const nextStatus = recordPinFailure('verify', '__ADMIN__');
+        setPinError(
+          nextStatus.isDisabled
+            ? getPinAttemptMessage(nextStatus, lang)
+            : t.expDeletePinInvalidMsg
+        );
+      } else {
+        setPinError(t.expDeletePinInvalidMsg);
+      }
     } finally {
       setPinVerifying(false);
     }
@@ -249,10 +270,7 @@ export const ExpensesModal: React.FC<ExpensesModalProps> = ({
         <div className="btn-grad-primary rounded-none flex items-center justify-between gap-2 px-5 py-3.5 text-white">
           <div className="flex items-center gap-2.5">
             <Receipt className="w-5 h-5 shrink-0" />
-            <div>
-              <h4 className="font-extrabold text-sm sm:text-base mb-0">{t.hubBtnExpenses}</h4>
-              <p className="text-[11px] text-white/85 mb-0">{t.expModalSubtitle}</p>
-            </div>
+            <h4 className="font-extrabold text-sm sm:text-base mb-0">{t.hubBtnExpenses}</h4>
           </div>
           <button
             type="button"
@@ -292,76 +310,33 @@ export const ExpensesModal: React.FC<ExpensesModalProps> = ({
           </div>
 
           <div className="flex flex-wrap items-center gap-2">
-            <DocumentLangSelector value={docLang} onChange={setDocLang} compact />
             <button
               type="button"
-              onClick={() =>
-                onPrint({
+              onClick={() => {
+                const payload: PrintPayload = {
                   kind: 'expenses_report',
                   lang: docLang,
                   brand,
                   periodLabel: docPeriodLabel,
+                  periodKind: 'range',
+                  fromDate,
+                  toDate,
+                  whatsappPhone: brand.hotelPhone,
+                  fileName: `expenses-${fromDate || 'start'}-to-${toDate || 'end'}.png`,
                   totalExpenses,
                   expensesCount: filteredExpenses.length,
                   categoriesCount: categorySummaries.length,
                   expensesByCategory: categorySummaries,
                   expenses: filteredExpenses,
-                })
-              }
-              className="btn-grad-secondary px-3.5 py-2 text-xs min-h-[36px] whitespace-nowrap"
-            >
-              <Printer className="w-3.5 h-3.5" />
-              <span>{t.print}</span>
-            </button>
-            <button
-              type="button"
-              onClick={async () => {
-                const ok = await captureElementToPngAndShare(
-                  captureRef.current,
-                  `expenses-${fromDate || 'start'}-to-${toDate || 'end'}.png`,
-                  brand.hotelPhone,
-                  {
-                    brand,
-                    lang: docLang,
-                    logoOnly: true,
-                    title: docI18n.t.printExpensesHeader,
-                    subtitle: docPeriodLabel,
-                    summaryBoxes: [
-                      {
-                        label: docI18n.t.acctTotalExpenses,
-                        value: `${totalExpenses.toLocaleString()} ${docI18n.t.currencyIqd}`,
-                      },
-                      {
-                        label: docI18n.t.expSelectCategoryLabel,
-                        value: String(categorySummaries.length),
-                      },
-                    ],
-                    headers: [
-                      docI18n.t.expSelectCategoryLabel,
-                      docI18n.t.printColAmount,
-                      docI18n.t.expDateLabel,
-                      docI18n.t.expNoteLabel,
-                    ],
-                    rows: filteredExpenses.map((ex) => [
-                      ex.category,
-                      `${Number(ex.amount || 0).toLocaleString()} ${docI18n.t.currencyIqd}`,
-                      ex.expenseDate,
-                      ex.note || '—',
-                    ]),
-                    footerRow: [
-                      docI18n.t.printGrandTotalLabel,
-                      `${totalExpenses.toLocaleString()} ${docI18n.t.currencyDinar}`,
-                      String(filteredExpenses.length),
-                      docPeriodLabel,
-                    ],
-                  }
-                );
-                if (!ok) showAlert(t.error, t.errGenericOp, 'error');
+                };
+                (onExport || onPrint)(payload);
               }}
-              className="btn-grad-success px-3.5 py-2 text-xs min-h-[36px] whitespace-nowrap"
+              aria-label={t.exportPreviewBtn}
+              title={t.exportPreviewBtn}
+              className="btn-grad-primary px-3.5 py-2 min-h-[36px] text-xs whitespace-nowrap inline-flex items-center justify-center gap-1.5"
             >
-              <Share2 className="w-3.5 h-3.5" />
-              <span>{t.adminSharePngBtn}</span>
+              <FileOutput className="w-3.5 h-3.5 shrink-0" />
+              <span>{t.exportPreviewBtn}</span>
             </button>
           </div>
         </div>
@@ -740,17 +715,20 @@ export const ExpensesModal: React.FC<ExpensesModalProps> = ({
                 <input
                   type="password"
                   autoFocus
+                  disabled={adminDeletePinStatus.isDisabled}
                   value={adminPinInput}
                   onChange={(e) => {
                     setAdminPinInput(e.target.value);
                     if (pinError) setPinError('');
                   }}
                   placeholder={t.expDeleteAdminPinPh}
-                  className="hotel-input w-full px-3.5 py-2 text-sm text-center font-bold"
+                  className="hotel-input w-full px-3.5 py-2 text-sm text-center font-bold disabled:opacity-55"
                 />
-                {pinError && (
+                {(adminDeletePinStatus.isDisabled || pinError) && (
                   <p className="text-xs font-bold text-rose-600 dark:text-rose-400 mt-1.5 mb-0">
-                    {pinError}
+                    {adminDeletePinStatus.isDisabled
+                      ? getPinAttemptMessage(adminDeletePinStatus, lang)
+                      : pinError}
                   </p>
                 )}
               </div>
@@ -768,8 +746,8 @@ export const ExpensesModal: React.FC<ExpensesModalProps> = ({
                 </button>
                 <button
                   type="submit"
-                  disabled={busy || pinVerifying}
-                  className="btn-grad-danger min-h-[40px] text-xs"
+                  disabled={busy || pinVerifying || adminDeletePinStatus.isDisabled}
+                  className="btn-grad-danger min-h-[40px] text-xs disabled:opacity-55"
                 >
                   {t.adminConfirmDeleteBtn}
                 </button>
@@ -779,81 +757,6 @@ export const ExpensesModal: React.FC<ExpensesModalProps> = ({
         </div>
       )}
 
-      {/* Off-screen PNG Capture Card */}
-      <div className="fixed -left-[9999px] top-0 pointer-events-none" aria-hidden="true">
-        <div ref={captureRef} dir={docI18n.dir} lang={docLang} className="report-capture-card space-y-3">
-          <UnifiedPrintHeader
-            lang={docLang}
-            brand={brand}
-            title={docI18n.t.printExpensesHeader}
-            subtitle={docPeriodLabel}
-            compact
-            logoOnly
-          />
-          <div className="grid grid-cols-3 gap-2 text-center text-xs">
-            <div className="border border-rose-300 rounded-lg p-2 bg-rose-50 text-rose-900">
-              <div className="font-bold">{docI18n.t.acctTotalExpenses}</div>
-              <div className="font-extrabold tabular-nums mt-0.5">
-                {totalExpenses.toLocaleString()} {docI18n.t.currencyIqd}
-              </div>
-            </div>
-            <div className="border border-slate-300 rounded-lg p-2 bg-slate-50">
-              <div className="font-bold text-slate-600">
-                {docI18n.tf('expListTitle', { count: filteredExpenses.length })}
-              </div>
-              <div className="font-extrabold tabular-nums mt-0.5">{filteredExpenses.length}</div>
-            </div>
-            <div className="border border-slate-300 rounded-lg p-2 bg-slate-50">
-              <div className="font-bold text-slate-600">{docI18n.t.expSelectCategoryLabel}</div>
-              <div className="font-extrabold tabular-nums mt-0.5">{categorySummaries.length}</div>
-            </div>
-          </div>
-
-          {categorySummaries.length > 0 && (
-            <DonutBreakdownChart
-              title={docI18n.t.chartExpensesCatTitle}
-              slices={categorySummaries.map((cat, idx) => ({
-                label: cat.category,
-                value: cat.totalAmount,
-                color: CHART_PALETTE[idx % CHART_PALETTE.length],
-              }))}
-              centerLabel={docI18n.t.acctTotalExpenses}
-              centerValue={totalExpenses.toLocaleString()}
-              currencySuffix={docI18n.t.currencyIqd}
-              printMode
-            />
-          )}
-
-          <table className="w-full border-collapse text-xs text-center">
-            <thead>
-              <tr className="bg-slate-900 text-white">
-                <th className="p-2 border border-slate-900 text-start">
-                  {docI18n.t.expSelectCategoryLabel}
-                </th>
-                <th className="p-2 border border-slate-900">{docI18n.t.printColAmount}</th>
-                <th className="p-2 border border-slate-900">{docI18n.t.expDateLabel}</th>
-                <th className="p-2 border border-slate-900 text-start">
-                  {docI18n.t.expNoteLabel}
-                </th>
-              </tr>
-            </thead>
-            <tbody>
-              {filteredExpenses.map((ex) => (
-                <tr key={ex.id}>
-                  <td className="p-2 border border-slate-300 text-start font-bold">
-                    {ex.category}
-                  </td>
-                  <td className="p-2 border border-slate-300 tabular-nums font-extrabold text-rose-800">
-                    {Math.round(Number(ex.amount || 0)).toLocaleString()} {docI18n.t.currencyDinar}
-                  </td>
-                  <td className="p-2 border border-slate-300 tabular-nums">{ex.expenseDate}</td>
-                  <td className="p-2 border border-slate-300 text-start">{ex.note || '—'}</td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
-        </div>
-      </div>
     </div>
   );
 };

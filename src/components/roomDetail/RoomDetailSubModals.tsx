@@ -1,6 +1,10 @@
 import React from 'react';
 import { AlertTriangle, Printer, Receipt, Send, ShieldCheck, Trash2, X } from 'lucide-react';
 import { type AppLanguage, getI18nForLang, useI18n } from '../../lib/i18n';
+import {
+  getPinAttemptMessage,
+  type PinAttemptStatus,
+} from '../../lib/pinAttemptLimiter';
 import { captureStructuredReceiptToPngAndShare } from '../../lib/utils';
 import type { EmployeePublic, HotelBrandInfo, RoomData } from '../../types';
 import { type PrintPayload, UnifiedPrintHeader } from '../PrintSheet';
@@ -42,15 +46,12 @@ interface SubModalsProps {
   authAction: 'checkin' | 'extend_pay' | 'settle_checkout' | 'reservation' | null;
   authUser: string;
   authPass: string;
+  hideAccountSelect?: boolean;
+  authAttemptStatus?: PinAttemptStatus;
   onAuthUserChange: (val: string) => void;
   onAuthPassChange: (val: string) => void;
   onCloseAuthModal: () => void;
   onSubmitAuth: (e: React.FormEvent) => void;
-
-  // Existing Reservation Send Language
-  showResSendLangModal: boolean;
-  onCloseResSendLangModal: () => void;
-  onSendExistingReservationNotice: () => void;
 
   // Ask Send Reservation Invoice on Confirm
   showAskInvoiceModal: boolean;
@@ -107,13 +108,12 @@ export const RoomDetailSubModals: React.FC<SubModalsProps> = ({
   authAction,
   authUser,
   authPass,
+  hideAccountSelect = false,
+  authAttemptStatus,
   onAuthUserChange,
   onAuthPassChange,
   onCloseAuthModal,
   onSubmitAuth,
-  showResSendLangModal,
-  onCloseResSendLangModal,
-  onSendExistingReservationNotice,
   showAskInvoiceModal,
   onCloseAskInvoiceModal,
   onFinalizeReservation,
@@ -226,10 +226,12 @@ export const RoomDetailSubModals: React.FC<SubModalsProps> = ({
                     whatsappPhone: phone,
                   });
                 }}
+                aria-label={t.rmSendWhatsappBtn}
+                title={t.rmSendWhatsappBtn}
                 className="btn-grad-success h-10 text-xs"
               >
-                <Send className="w-4 h-4" />
-                <span>{t.rmSendWhatsappBtn}</span>
+                <Send className="w-4 h-4 shrink-0" />
+                <span className="hidden sm:inline">{t.rmSendWhatsappBtn}</span>
               </button>
               <button
                 type="button"
@@ -249,10 +251,12 @@ export const RoomDetailSubModals: React.FC<SubModalsProps> = ({
                     rows: receiptRows,
                   });
                 }}
+                aria-label={t.rmPrintReceiptBtn}
+                title={t.rmPrintReceiptBtn}
                 className="btn-grad-primary h-10 text-xs"
               >
-                <Printer className="w-4 h-4" />
-                <span>{t.rmPrintReceiptBtn}</span>
+                <Printer className="w-4 h-4 shrink-0" />
+                <span className="hidden sm:inline">{t.rmPrintReceiptBtn}</span>
               </button>
             </div>
           </div>
@@ -389,23 +393,25 @@ export const RoomDetailSubModals: React.FC<SubModalsProps> = ({
             </div>
             <div className="p-5 space-y-4">
               <p className="text-xs text-[var(--theme-text-muted)] mb-0">{t.rmVerifyDesc}</p>
-              <div>
-                <label className="block text-xs font-semibold text-[var(--theme-text-muted)] mb-1">
-                  {t.rmAccountLabel}
-                </label>
-                <select
-                  value={authUser}
-                  onChange={(e) => onAuthUserChange(e.target.value)}
-                  className="hotel-select w-full h-10 px-3 text-sm"
-                >
-                  <option value="__ADMIN__">{t.loginAdminLabel}</option>
-                  {employees.map((emp) => (
-                    <option key={emp.name} value={emp.name}>
-                      {emp.name}
-                    </option>
-                  ))}
-                </select>
-              </div>
+              {!hideAccountSelect && (
+                <div>
+                  <label className="block text-xs font-semibold text-[var(--theme-text-muted)] mb-1">
+                    {t.rmAccountLabel}
+                  </label>
+                  <select
+                    value={authUser}
+                    onChange={(e) => onAuthUserChange(e.target.value)}
+                    className="hotel-select w-full h-10 px-3 text-sm"
+                  >
+                    <option value="__ADMIN__">{t.loginAdminLabel}</option>
+                    {employees.map((emp) => (
+                      <option key={emp.name} value={emp.name}>
+                        {emp.name}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              )}
               <div>
                 <label className="block text-xs font-semibold text-[var(--theme-text-muted)] mb-1">
                   {t.loginPasswordLabel}
@@ -413,12 +419,18 @@ export const RoomDetailSubModals: React.FC<SubModalsProps> = ({
                 <input
                   type="password"
                   autoFocus
+                  disabled={Boolean(authAttemptStatus?.isDisabled)}
                   value={authPass}
                   onChange={(e) => onAuthPassChange(e.target.value)}
                   placeholder="••••••"
-                  className="hotel-input w-full h-10 px-3 text-sm"
+                  className="hotel-input w-full h-10 px-3 text-sm disabled:opacity-55"
                 />
               </div>
+              {authAttemptStatus?.isDisabled && (
+                <p className="text-xs font-bold text-rose-600 dark:text-rose-400 text-center mb-0">
+                  {getPinAttemptMessage(authAttemptStatus, docLang)}
+                </p>
+              )}
               <div className="grid grid-cols-2 gap-2.5 pt-1">
                 <button
                   type="button"
@@ -427,46 +439,16 @@ export const RoomDetailSubModals: React.FC<SubModalsProps> = ({
                 >
                   {t.cancel}
                 </button>
-                <button type="submit" disabled={busy} className="btn-grad-primary h-10 text-xs">
+                <button
+                  type="submit"
+                  disabled={busy || Boolean(authAttemptStatus?.isDisabled)}
+                  className="btn-grad-primary h-10 text-xs disabled:opacity-55"
+                >
                   {t.rmApproveBtn}
                 </button>
               </div>
             </div>
           </form>
-        </div>
-      )}
-
-      {/* Send Existing Reservation Invoice Language Modal */}
-      {showResSendLangModal && (
-        <div
-          className="fixed inset-0 z-50 flex items-center justify-center bg-black/65 p-4"
-          onClick={onCloseResSendLangModal}
-        >
-          <div
-            className="w-full max-w-sm rounded-[18px] bg-[var(--app-surface)] text-[var(--theme-text-main)] border border-[var(--theme-border-soft)] p-6 text-center space-y-4 shadow-2xl"
-            onClick={(e) => e.stopPropagation()}
-          >
-            <Send className="w-8 h-8 text-emerald-600 mx-auto" />
-            <h4 className="font-extrabold text-base">{t.docLangSendTitle}</h4>
-            <DocumentLangSelector value={docLang} onChange={onDocLangChange} />
-            <div className="grid grid-cols-2 gap-2.5">
-              <button
-                type="button"
-                onClick={onCloseResSendLangModal}
-                className="btn-grad-secondary h-10 text-xs"
-              >
-                {t.cancel}
-              </button>
-              <button
-                type="button"
-                onClick={onSendExistingReservationNotice}
-                className="btn-grad-success h-10 text-xs"
-              >
-                <Send className="w-3.5 h-3.5" />
-                <span>{t.docLangSendBtn}</span>
-              </button>
-            </div>
-          </div>
         </div>
       )}
 
@@ -483,7 +465,6 @@ export const RoomDetailSubModals: React.FC<SubModalsProps> = ({
             <Send className="w-8 h-8 text-emerald-600 mx-auto" />
             <h4 className="font-extrabold text-base">{t.rmAskResInvoiceTitle}</h4>
             <p className="text-xs text-[var(--theme-text-muted)]">{t.rmAskResInvoiceDesc}</p>
-            <DocumentLangSelector value={docLang} onChange={onDocLangChange} compact />
             <div className="grid grid-cols-2 gap-2.5">
               <button
                 type="button"
@@ -611,19 +592,23 @@ export const RoomDetailSubModals: React.FC<SubModalsProps> = ({
                 type="button"
                 disabled={busy}
                 onClick={() => onFinalizeCheckout('whatsapp')}
+                aria-label={t.rmSendWhatsappBtn}
+                title={t.rmSendWhatsappBtn}
                 className="btn-grad-success h-10 text-xs px-2"
               >
                 <Send className="w-4 h-4 shrink-0" />
-                <span>{t.rmSendWhatsappBtn}</span>
+                <span className="hidden sm:inline">{t.rmSendWhatsappBtn}</span>
               </button>
               <button
                 type="button"
                 disabled={busy}
                 onClick={() => onFinalizeCheckout('print')}
+                aria-label={t.rmPrintReceiptBtn}
+                title={t.rmPrintReceiptBtn}
                 className="btn-grad-primary h-10 text-xs px-2"
               >
                 <Printer className="w-4 h-4 shrink-0" />
-                <span>{t.rmPrintReceiptBtn}</span>
+                <span className="hidden sm:inline">{t.rmPrintReceiptBtn}</span>
               </button>
             </div>
           </div>

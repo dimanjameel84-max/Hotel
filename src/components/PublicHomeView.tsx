@@ -372,6 +372,7 @@ export const PublicHomeView: React.FC<Props> = ({ publicState, onGoToLogin }) =>
               src={images[imgIndex]}
               alt={tf('publicHotelPhotoAlt', { index: imgIndex + 1 })}
               referrerPolicy="no-referrer"
+              decoding="async"
               className="w-full max-h-[420px] object-contain mx-auto rounded-[15px]"
             />
             {images.length > 1 && (
@@ -726,6 +727,7 @@ export const PublicHomeView: React.FC<Props> = ({ publicState, onGoToLogin }) =>
                       src={galleryImages[galleryIndex]}
                       alt={`${t.publicRoomUnit} ${galleryRoom.number} - ${galleryIndex + 1}`}
                       referrerPolicy="no-referrer"
+                      decoding="async"
                       className="touch-zoom-img"
                     />
                   </div>
@@ -763,7 +765,13 @@ export const PublicHomeView: React.FC<Props> = ({ publicState, onGoToLogin }) =>
                           className={`room-gallery-thumb ${idx === galleryIndex ? 'active' : ''}`}
                           aria-label={tf('publicPhotoAria', { index: idx + 1 })}
                         >
-                          <img src={thumbUrl} alt="" referrerPolicy="no-referrer" />
+                          <img
+                            src={thumbUrl}
+                            alt=""
+                            referrerPolicy="no-referrer"
+                            loading="lazy"
+                            decoding="async"
+                          />
                         </button>
                       ))}
                     </div>

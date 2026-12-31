@@ -13,11 +13,7 @@ export const PROGRAM_SUPPORT_PHONE_DISPLAY = '009647701608277';
 
 export function getEffectiveLogoSrc(brand?: Partial<HotelBrandInfo> | null): string {
   const candidate = String(brand?.hotelLogo || '').trim();
-  if (
-    candidate &&
-    candidate !== '/pwa-192x192.png' &&
-    candidate !== 'https://i.imgur.com/vunp4Ja.jpeg'
-  ) {
+  if (candidate && candidate !== '/pwa-192x192.png') {
     return candidate;
   }
   return PROGRAM_ICON_URL;
@@ -978,91 +974,118 @@ export function fileToBase64(
   const maxDim = options.maxDim ?? 860;
   const maxChars = options.maxChars ?? 220000;
 
-  return new Promise((resolve, reject) => {
-    const reader = new FileReader();
-    reader.onerror = reject;
-    reader.onload = () => {
-      const rawDataUrl = String(reader.result || '');
-      if (!file.type.startsWith('image/')) {
-        resolve(rawDataUrl);
-        return;
+  const encodeCanvasSource = (
+    source: CanvasImageSource,
+    w: number,
+    h: number,
+    fallback: string
+  ): string => {
+    try {
+      if (!w || !h) return fallback;
+
+      const scale = Math.min(1, maxDim / Math.max(w, h));
+      const targetW = Math.max(1, Math.round(w * scale));
+      const targetH = Math.max(1, Math.round(h * scale));
+
+      const canvas = document.createElement('canvas');
+      canvas.width = targetW;
+      canvas.height = targetH;
+      const ctx = canvas.getContext('2d');
+      if (!ctx) return fallback;
+
+      ctx.imageSmoothingEnabled = true;
+      ctx.imageSmoothingQuality = 'high';
+      ctx.fillStyle = '#ffffff';
+      ctx.fillRect(0, 0, targetW, targetH);
+      ctx.drawImage(source, 0, 0, targetW, targetH);
+
+      // Keep crisp PNG only for small icons/QR codes
+      if (file.type === 'image/png' && targetW <= 400 && targetH <= 400) {
+        const pngUrl = canvas.toDataURL('image/png');
+        if (pngUrl.length <= Math.min(maxChars, 140000)) {
+          return pngUrl;
+        }
       }
 
-      const img = new Image();
-      img.onerror = () => resolve(rawDataUrl);
-      img.onload = () => {
-        try {
+      // Prefer WebP (30-50% smaller than JPEG) with automatic JPEG fallback
+      const encodeBest = (cv: HTMLCanvasElement, q: number): string => {
+        const webp = cv.toDataURL('image/webp', q);
+        if (webp.startsWith('data:image/webp')) {
+          return webp;
+        }
+        return cv.toDataURL('image/jpeg', q);
+      };
+
+      let quality = 0.76;
+      let out = encodeBest(canvas, quality);
+      while (out.length > maxChars && quality > 0.36) {
+        quality -= 0.1;
+        out = encodeBest(canvas, quality);
+      }
+
+      if (out.length > maxChars) {
+        // Downscale once more if still large
+        const smallerCanvas = document.createElement('canvas');
+        smallerCanvas.width = Math.max(1, Math.round(targetW * 0.68));
+        smallerCanvas.height = Math.max(1, Math.round(targetH * 0.68));
+        const sctx = smallerCanvas.getContext('2d');
+        if (sctx) {
+          sctx.imageSmoothingEnabled = true;
+          sctx.imageSmoothingQuality = 'high';
+          sctx.fillStyle = '#ffffff';
+          sctx.fillRect(0, 0, smallerCanvas.width, smallerCanvas.height);
+          sctx.drawImage(canvas, 0, 0, smallerCanvas.width, smallerCanvas.height);
+          out = encodeBest(smallerCanvas, 0.62);
+        }
+      }
+
+      return out;
+    } catch {
+      return fallback;
+    }
+  };
+
+  const readViaFileReader = (): Promise<string> =>
+    new Promise((resolve, reject) => {
+      const reader = new FileReader();
+      reader.onerror = reject;
+      reader.onload = () => {
+        const rawDataUrl = String(reader.result || '');
+        if (!file.type.startsWith('image/')) {
+          resolve(rawDataUrl);
+          return;
+        }
+
+        const img = new Image();
+        img.onerror = () => resolve(rawDataUrl);
+        img.onload = () => {
           const w = img.naturalWidth || img.width;
           const h = img.naturalHeight || img.height;
-          if (!w || !h) {
-            resolve(rawDataUrl);
-            return;
-          }
-
-          const scale = Math.min(1, maxDim / Math.max(w, h));
-          const targetW = Math.max(1, Math.round(w * scale));
-          const targetH = Math.max(1, Math.round(h * scale));
-
-          const canvas = document.createElement('canvas');
-          canvas.width = targetW;
-          canvas.height = targetH;
-          const ctx = canvas.getContext('2d');
-          if (!ctx) {
-            resolve(rawDataUrl);
-            return;
-          }
-          ctx.fillStyle = '#ffffff';
-          ctx.fillRect(0, 0, targetW, targetH);
-          ctx.drawImage(img, 0, 0, targetW, targetH);
-
-          // Keep crisp PNG only for small icons/QR codes
-          if (file.type === 'image/png' && targetW <= 400 && targetH <= 400) {
-            const pngUrl = canvas.toDataURL('image/png');
-            if (pngUrl.length <= Math.min(maxChars, 140000)) {
-              resolve(pngUrl);
-              return;
-            }
-          }
-
-          // Prefer WebP (30-50% smaller than JPEG) with automatic JPEG fallback
-          const encodeBest = (cv: HTMLCanvasElement, q: number): string => {
-            const webp = cv.toDataURL('image/webp', q);
-            if (webp.startsWith('data:image/webp')) {
-              return webp;
-            }
-            return cv.toDataURL('image/jpeg', q);
-          };
-
-          let quality = 0.76;
-          let out = encodeBest(canvas, quality);
-          while (out.length > maxChars && quality > 0.36) {
-            quality -= 0.1;
-            out = encodeBest(canvas, quality);
-          }
-
-          if (out.length > maxChars) {
-            // Downscale once more if still large
-            const smallerCanvas = document.createElement('canvas');
-            smallerCanvas.width = Math.max(1, Math.round(targetW * 0.68));
-            smallerCanvas.height = Math.max(1, Math.round(targetH * 0.68));
-            const sctx = smallerCanvas.getContext('2d');
-            if (sctx) {
-              sctx.fillStyle = '#ffffff';
-              sctx.fillRect(0, 0, smallerCanvas.width, smallerCanvas.height);
-              sctx.drawImage(canvas, 0, 0, smallerCanvas.width, smallerCanvas.height);
-              out = encodeBest(smallerCanvas, 0.62);
-            }
-          }
-
-          resolve(out);
-        } catch {
-          resolve(rawDataUrl);
-        }
+          resolve(encodeCanvasSource(img, w, h, rawDataUrl));
+        };
+        img.src = rawDataUrl;
       };
-      img.src = rawDataUrl;
-    };
-    reader.readAsDataURL(file);
-  });
+      reader.readAsDataURL(file);
+    });
+
+  if (
+    file.type.startsWith('image/') &&
+    typeof createImageBitmap === 'function'
+  ) {
+    return createImageBitmap(file, { imageOrientation: 'from-image' })
+      .then((bitmap) => {
+        try {
+          const out = encodeCanvasSource(bitmap, bitmap.width, bitmap.height, '');
+          if (out) return out;
+        } finally {
+          bitmap.close?.();
+        }
+        return readViaFileReader();
+      })
+      .catch(() => readViaFileReader());
+  }
+
+  return readViaFileReader();
 }
 
 export const SoundFX = (() => {
@@ -2113,3 +2136,84 @@ export function formatFloorLabel(
   return clean;
 }
 
+export function compareRoomNumbers(a: string | undefined, b: string | undefined): number {
+  const na = String(a ?? '').trim().toUpperCase();
+  const nb = String(b ?? '').trim().toUpperCase();
+  if (na === nb) return 0;
+  if (!na) return 1;
+  if (!nb) return -1;
+  return na.localeCompare(nb, 'en', { numeric: true, sensitivity: 'base' });
+}
+
+export function predictNextRoomNumber(
+  existingNumbers: ReadonlyArray<string | undefined | null>
+): string {
+  const existingSet = new Set<string>();
+  const prefixStats = new Map<
+    string,
+    { count: number; maxNum: number; padLen: number; lastIndex: number }
+  >();
+
+  existingNumbers.forEach((raw, idx) => {
+    const clean = String(raw ?? '').trim().toUpperCase();
+    if (!clean) return;
+    existingSet.add(clean);
+
+    const match = clean.match(/^(.*?)(\d+)$/);
+    if (!match) return;
+    const prefix = match[1];
+    const numStr = match[2];
+    const num = parseInt(numStr, 10);
+    if (!Number.isSafeInteger(num) || num < 0) return;
+
+    const padLen = numStr.length > 1 && numStr.startsWith('0') ? numStr.length : 0;
+    const prev = prefixStats.get(prefix);
+    if (!prev) {
+      prefixStats.set(prefix, { count: 1, maxNum: num, padLen, lastIndex: idx });
+    } else {
+      prev.count += 1;
+      if (num > prev.maxNum) {
+        prev.maxNum = num;
+        prev.padLen = padLen;
+      } else if (num === prev.maxNum && padLen > prev.padLen) {
+        prev.padLen = padLen;
+      }
+      prev.lastIndex = idx;
+    }
+  });
+
+  if (prefixStats.size === 0) return '';
+
+  let chosenPrefix = '';
+  let chosenStat: { count: number; maxNum: number; padLen: number; lastIndex: number } | null = null;
+
+  for (const [prefix, stat] of prefixStats.entries()) {
+    if (
+      !chosenStat ||
+      stat.count > chosenStat.count ||
+      (stat.count === chosenStat.count && stat.maxNum > chosenStat.maxNum) ||
+      (stat.count === chosenStat.count &&
+        stat.maxNum === chosenStat.maxNum &&
+        stat.lastIndex > chosenStat.lastIndex)
+    ) {
+      chosenPrefix = prefix;
+      chosenStat = stat;
+    }
+  }
+
+  if (!chosenStat) return '';
+
+  let nextNum = chosenStat.maxNum + 1;
+  const maxAttempts = 1000;
+  for (let i = 0; i < maxAttempts; i++) {
+    const digits =
+      chosenStat.padLen > 0 ? String(nextNum).padStart(chosenStat.padLen, '0') : String(nextNum);
+    const candidate = `${chosenPrefix}${digits}`;
+    if (!existingSet.has(candidate)) {
+      return candidate;
+    }
+    nextNum += 1;
+  }
+
+  return '';
+}

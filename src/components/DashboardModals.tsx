@@ -1,10 +1,10 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   AlertTriangle,
   Archive,
   ArrowLeftRight,
   Bookmark,
-  Briefcase,
+  FileOutput,
   Map as MapIcon,
   Printer,
   Search,
@@ -13,10 +13,9 @@ import {
   X,
 } from 'lucide-react';
 import { api } from '../lib/api';
-import { type AppLanguage, getI18nForLang, useI18n } from '../lib/i18n';
+import { getI18nForLang, useI18n } from '../lib/i18n';
 import {
   calcNightsBetweenDates,
-  captureElementToPngAndShare,
   computeStoredRoomPricing,
   formatDateWithWeekday,
   formatFloorLabel,
@@ -33,8 +32,7 @@ import type {
   RoomData,
   UndoSnapshotPayload,
 } from '../types';
-import { type PrintPayload, UnifiedPrintHeader } from './PrintSheet';
-import { DocumentLangSelector, ProgramIconImg } from './ShellComponents';
+import type { PrintPayload } from './PrintSheet';
 
 /* 1. Transfer Occupied Guest Modal */
 export const TransferGuestModal: React.FC<{
@@ -597,14 +595,11 @@ export const HotelMapModal: React.FC<{
   brand: HotelBrandInfo;
   onClose: () => void;
   onPrint: (payload: PrintPayload) => void;
-}> = ({ open, rooms, brand, onClose, onPrint }) => {
+  onExport?: (payload: PrintPayload) => void;
+  onShare?: (payload: PrintPayload, opts?: { fileName?: string; whatsappPhone?: string }) => void;
+}> = ({ open, rooms, brand, onClose, onPrint, onExport, onShare: _onShare }) => {
   const { t, lang } = useI18n();
-  const [docLang, setDocLang] = useState<AppLanguage>(lang);
-  const captureRef = useRef<HTMLDivElement>(null);
-
-  useEffect(() => {
-    if (open) setDocLang(lang);
-  }, [open, lang]);
+  const docLang = lang;
 
   if (!open) return null;
 
@@ -801,295 +796,30 @@ export const HotelMapModal: React.FC<{
             >
               {t.close}
             </button>
-            <DocumentLangSelector value={docLang} onChange={setDocLang} compact />
-            <div className="flex gap-2">
-              <button
-                type="button"
-                onClick={() =>
-                  captureElementToPngAndShare(
-                    captureRef.current,
-                    'hotel-map-report.png',
-                    brand.hotelPhone
-                  )
-                }
-                className="btn-grad-success px-4 min-h-[40px] text-xs"
-              >
-                <Share2 className="w-4 h-4" />
-                <span>{t.share}</span>
-              </button>
-              <button
-                type="button"
-                onClick={() =>
-                  onPrint({
-                    kind: 'hotel_map',
-                    lang: docLang,
-                    brand,
-                    dateStr: new Date().toLocaleDateString(docI18n.dateLocale),
-                    stats,
-                    rooms: mappedRooms,
-                  })
-                }
-                className="btn-grad-primary px-4 min-h-[40px] text-xs"
-              >
-                <Printer className="w-4 h-4" />
-                <span>{t.print}</span>
-              </button>
-            </div>
-          </div>
-        </div>
-      </div>
-
-      {/* Off-screen PNG capture */}
-      <div className="fixed -left-[9999px] top-0 pointer-events-none" aria-hidden="true">
-        <div ref={captureRef} dir={docI18n.dir} lang={docLang} className="report-capture-card">
-          <UnifiedPrintHeader
-            lang={docLang}
-            brand={brand}
-            title={docI18n.t.hotelMapCaptureTitle}
-            subtitle={docI18n.tf('printDateLabel', {
-              date: new Date().toLocaleDateString(docI18n.dateLocale),
-            })}
-            compact
-            logoOnly
-          />
-          <div className="grid grid-cols-6 gap-2 mb-4 text-center text-[11px] font-bold">
-            <div className="border border-slate-300 rounded-lg p-2">
-              {docI18n.t.printStatsTotal} {stats.total}
-            </div>
-            <div className="border border-emerald-500 bg-emerald-50 rounded-lg p-2 text-emerald-800">
-              {docI18n.t.printStatsAvail} {stats.available}
-            </div>
-            <div className="border border-rose-500 bg-rose-50 rounded-lg p-2 text-rose-800">
-              {docI18n.t.printStatsOcc} {stats.occupied}
-            </div>
-            <div className="border border-amber-500 bg-amber-50 rounded-lg p-2 text-amber-800">
-              {docI18n.t.printStatsRes} {stats.reserved}
-            </div>
-            <div className="border border-sky-500 bg-sky-50 rounded-lg p-2 text-sky-800">
-              {docI18n.t.printStatsClean} {stats.cleaning}
-            </div>
-            <div className="border border-slate-500 bg-slate-100 rounded-lg p-2 text-slate-800">
-              {docI18n.t.printStatsMaint} {stats.maintenance}
-            </div>
-          </div>
-          <div className="grid grid-cols-4 gap-2">
-            {mappedRooms.map((rm) => {
-              const cls =
-                rm.category === 'occ'
-                  ? 'border-rose-500 bg-rose-50'
-                  : rm.category === 'res'
-                    ? 'border-amber-500 bg-amber-50'
-                    : rm.category === 'clean'
-                      ? 'border-sky-500 bg-sky-50'
-                      : rm.category === 'maint'
-                        ? 'border-slate-500 bg-slate-100'
-                        : 'border-emerald-500 bg-emerald-50';
-              return (
-                <div key={rm.number} className={`rounded-lg border p-2 text-xs ${cls}`}>
-                  <div className="flex justify-between font-bold">
-                    <span>
-                      {docI18n.t.publicRoomUnit} {rm.number}
-                    </span>
-                    <span>{renderDocTileBadge(rm)}</span>
-                  </div>
-                  <div className="text-[11px] text-slate-600 mt-0.5">
-                    {docI18n.trType(rm.type)} · {rm.beds}
-                  </div>
-                </div>
-              );
-            })}
-          </div>
-          <div className="text-center mt-4 pt-2 border-t border-slate-300">
-            <ProgramIconImg className="program-footer-icon mx-auto" showSupportPhone />
-          </div>
-        </div>
-      </div>
-    </>
-  );
-};
-
-/* 5. Active Company Group Report Modal */
-export const CompanyGroupReportModal: React.FC<{
-  open: boolean;
-  groupName: string;
-  rooms: RoomData[];
-  brand: HotelBrandInfo;
-  onClose: () => void;
-  onPrint: (payload: PrintPayload) => void;
-}> = ({ open, groupName, rooms, brand, onClose, onPrint }) => {
-  const { t, tf, lang } = useI18n();
-  const [docLang, setDocLang] = useState<AppLanguage>(lang);
-  const captureRef = useRef<HTMLDivElement>(null);
-
-  useEffect(() => {
-    if (open) setDocLang(lang);
-  }, [open, lang]);
-
-  if (!open || !groupName || groupName === 'ALL') return null;
-
-  const docI18n = getI18nForLang(docLang);
-  const groupRooms = rooms.filter((r) => String(r.companyName || '').trim() === groupName);
-  let totalGuests = 0;
-  let grandTotalAmount = 0;
-  const nightsArr: number[] = [];
-
-  const mapped = groupRooms.map((r) => {
-    const p = computeStoredRoomPricing(r);
-    totalGuests += p.guestsCount;
-    grandTotalAmount += p.finalTotal;
-    nightsArr.push(p.nights);
-    return {
-      number: r.number,
-      type: r.type,
-      guestName: r.guestName,
-      guestsCount: p.guestsCount,
-      nights: p.nights,
-      fromDate: r.fromDate,
-      toDate: r.toDate,
-      personPrice: p.personPrice,
-      nightlyRate: p.nightlyRate,
-      roomTotal: p.finalTotal,
-    };
-  });
-
-  const uniq = Array.from(new Set(nightsArr));
-  const docDurationLabel =
-    uniq.length === 1
-      ? `${uniq[0]} ${docI18n.t.daysSuffix}`
-      : docI18n.tf('variedDuration', { list: nightsArr.join(' / ') });
-
-  return (
-    <>
-      <div
-        className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4"
-        onClick={onClose}
-      >
-        <div
-          className="w-full max-w-sm rounded-[18px] bg-[var(--app-surface)] text-[var(--theme-text-main)] border border-[var(--theme-border-soft)] overflow-hidden shadow-2xl"
-          onClick={(e) => e.stopPropagation()}
-        >
-          <div className="btn-grad-info rounded-none flex items-center justify-between px-5 py-4 text-white">
-            <div className="flex items-center gap-2 font-extrabold text-sm">
-              <Briefcase className="w-4 h-4" />
-              <span>{t.grpRepExportTitle}</span>
-            </div>
             <button
               type="button"
-              onClick={onClose}
-              className="min-h-[32px] min-w-[32px] rounded-lg bg-white/15 flex items-center justify-center cursor-pointer"
-              aria-label={t.close}
+              onClick={() => {
+                const nowMs = Date.now();
+                const payload: PrintPayload = {
+                  kind: 'hotel_map',
+                  lang: docLang,
+                  brand,
+                  dateStr: new Date(nowMs).toLocaleDateString(docI18n.dateLocale),
+                  dateMs: nowMs,
+                  whatsappPhone: brand.hotelPhone,
+                  fileName: 'hotel-map-report.png',
+                  stats,
+                  rooms: mappedRooms,
+                };
+                (onExport || onPrint)(payload);
+              }}
+              aria-label={t.exportPreviewBtn}
+              title={t.exportPreviewBtn}
+              className="btn-grad-primary px-4 min-h-[40px] text-xs inline-flex items-center justify-center gap-1.5"
             >
-              <X className="w-4 h-4" />
+              <FileOutput className="w-4 h-4 shrink-0" />
+              <span>{t.exportPreviewBtn}</span>
             </button>
-          </div>
-          <div className="p-6 text-center space-y-4">
-            <p className="font-extrabold text-base mb-1">
-              {tf('grpRepChooseFormat', { name: groupName })}
-            </p>
-            <p className="text-xs text-[var(--theme-text-muted)] tabular-nums">
-              {tf('grpRepMetaLine', { rooms: mapped.length, guests: totalGuests })}
-              {grandTotalAmount > 0
-                ? tf('grpRepMetaTotalSuffix', { total: grandTotalAmount.toLocaleString() })
-                : ''}
-            </p>
-            <DocumentLangSelector value={docLang} onChange={setDocLang} compact />
-            <div className="grid grid-cols-2 gap-2.5">
-              <button
-                type="button"
-                onClick={() => {
-                  onClose();
-                  onPrint({
-                    kind: 'group_report',
-                    lang: docLang,
-                    brand,
-                    groupName,
-                    dateStr: new Date().toLocaleDateString(docI18n.dateLocale),
-                    rooms: mapped,
-                    totalGuests,
-                    durationLabel: docDurationLabel,
-                    grandTotalAmount,
-                  });
-                }}
-                className="btn-grad-primary min-h-[42px] text-xs"
-              >
-                <Printer className="w-4 h-4" />
-                <span>{t.print}</span>
-              </button>
-              <button
-                type="button"
-                onClick={async () => {
-                  await captureElementToPngAndShare(
-                    captureRef.current,
-                    `group-${groupName}.png`,
-                    brand.hotelPhone
-                  );
-                  onClose();
-                }}
-                className="btn-grad-success min-h-[42px] text-xs"
-              >
-                <Share2 className="w-4 h-4" />
-                <span>{t.share}</span>
-              </button>
-            </div>
-          </div>
-        </div>
-      </div>
-
-      {/* Off-screen PNG capture */}
-      <div className="fixed -left-[9999px] top-0 pointer-events-none" aria-hidden="true">
-        <div ref={captureRef} dir={docI18n.dir} lang={docLang} className="report-capture-card">
-          <UnifiedPrintHeader
-            lang={docLang}
-            brand={brand}
-            title={docI18n.tf('printGroupReportTitle', { name: groupName })}
-            subtitle={docI18n.tf('printDateLabel', {
-              date: new Date().toLocaleDateString(docI18n.dateLocale),
-            })}
-            compact
-          />
-          <div className="grid grid-cols-3 gap-2.5">
-            {mapped.map((rm) => (
-              <div
-                key={rm.number}
-                className="border border-slate-800 bg-slate-50 rounded-lg p-2.5 text-xs space-y-1.5"
-              >
-                <div className="font-bold border-b border-slate-300 pb-1">
-                  {docI18n.t.publicRoomUnit} {rm.number}
-                </div>
-                <div>
-                  <strong>{docI18n.t.printGuestCol}</strong> {rm.guestName || '-'}
-                </div>
-                <div className="tabular-nums">
-                  <strong>{docI18n.t.printGuestsCol}</strong> {rm.guestsCount}
-                </div>
-                {(rm.fromDate || rm.toDate) && (
-                  <div className="tabular-nums text-[10px] text-slate-700">
-                    {formatDateWithWeekday(rm.fromDate, docLang) || '-'} {docI18n.t.printToWord}{' '}
-                    {formatDateWithWeekday(rm.toDate, docLang) || '-'}
-                  </div>
-                )}
-                <div className="font-extrabold text-emerald-800 border-t border-slate-300 pt-1 tabular-nums">
-                  {docI18n.t.archRoomTotalShort} {rm.roomTotal.toLocaleString()} {docI18n.t.currencyIqd}
-                </div>
-              </div>
-            ))}
-          </div>
-          <div className="grid grid-cols-4 gap-2.5 mt-4 pt-3 border-t-2 border-slate-900 text-center text-xs font-bold">
-            <div className="border border-slate-800 rounded-lg p-2 bg-slate-100">
-              {docI18n.t.printRoomsCountLine} {mapped.length}
-            </div>
-            <div className="border border-slate-800 rounded-lg p-2 bg-slate-100">
-              {docI18n.t.printTotalGuestsLine} {totalGuests}
-            </div>
-            <div className="border border-slate-800 rounded-lg p-2 bg-slate-100">
-              {docI18n.t.printDurationLine} {docDurationLabel}
-            </div>
-            <div className="border border-emerald-700 rounded-lg p-2 bg-emerald-50 text-emerald-900 tabular-nums">
-              {docI18n.t.printGrandTotalLine} {grandTotalAmount.toLocaleString()} {docI18n.t.currencyIqd}
-            </div>
-          </div>
-          <div className="text-center mt-4 pt-2 border-t border-slate-300">
-            <ProgramIconImg className="program-footer-icon mx-auto" showSupportPhone />
           </div>
         </div>
       </div>
@@ -1097,45 +827,25 @@ export const CompanyGroupReportModal: React.FC<{
   );
 };
 
-/* 6. Archived Company Groups Modal */
+/* 5. Archived Company Groups Modal */
 export const ArchivedGroupsModal: React.FC<{
   open: boolean;
   brand: HotelBrandInfo;
   onClose: () => void;
   onPrint: (payload: PrintPayload) => void;
+  onShare?: (payload: PrintPayload, opts?: { fileName?: string; whatsappPhone?: string }) => void;
   showAlert: (title: string, msg: string, tone: 'info' | 'success' | 'warn' | 'error') => void;
   syncRevision?: number;
-}> = ({ open, brand, onClose, onPrint, showAlert, syncRevision = 0 }) => {
+}> = ({ open, brand, onClose, onPrint, onShare, showAlert, syncRevision = 0 }) => {
   const { t, tf, trError, isRtl, lang } = useI18n();
-  const [docLang, setDocLang] = useState<AppLanguage>(lang);
+  const docLang = lang;
   const [groups, setGroups] = useState<ArchivedGroupSummary[]>([]);
   const [search, setSearch] = useState('');
   const [loading, setLoading] = useState(false);
   const [busyKey, setBusyKey] = useState('');
-  const [captureData, setCaptureData] = useState<{
-    groupName: string;
-    dateStr: string;
-    rooms: Array<{
-      number: string;
-      type: string;
-      guestName: string;
-      guestsCount: number;
-      nights: number;
-      fromDate: string;
-      toDate: string;
-      personPrice?: number;
-      roomTotal: number;
-    }>;
-    totalGuests: number;
-    durationLabel: string;
-    grandTotalAmount: number;
-  } | null>(null);
-
-  const captureRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
     if (!open) return;
-    setDocLang(lang);
     setLoading(true);
     api
       .getArchivedCompanyGroups()
@@ -1144,7 +854,7 @@ export const ArchivedGroupsModal: React.FC<{
         showAlert(t.error, err instanceof Error ? trError(err.message) : t.archErrLoadList, 'error')
       )
       .finally(() => setLoading(false));
-  }, [open, lang, showAlert, t.error, t.archErrLoadList, trError, syncRevision]);
+  }, [open, showAlert, t.error, t.archErrLoadList, trError, syncRevision]);
 
   const filtered = useMemo(() => {
     const q = search.trim().toLowerCase();
@@ -1194,6 +904,7 @@ export const ArchivedGroupsModal: React.FC<{
     return {
       groupName: details.companyName,
       dateStr: details.checkoutDay || new Date().toLocaleDateString(docI18n.dateLocale),
+      nightsArr,
       rooms: mapped,
       totalGuests,
       durationLabel,
@@ -1205,38 +916,27 @@ export const ArchivedGroupsModal: React.FC<{
     setBusyKey(`${mode}-${g.groupKey}`);
     try {
       const data = await prepareGroupReport(g);
-      if (mode === 'print') {
-        onPrint({
-          kind: 'group_report',
-          lang: docLang,
-          brand,
-          groupName: data.groupName,
-          dateStr: data.dateStr,
-          rooms: data.rooms,
-          totalGuests: data.totalGuests,
-          durationLabel: data.durationLabel,
-          grandTotalAmount: data.grandTotalAmount,
+      const payload: PrintPayload = {
+        kind: 'group_report',
+        lang: docLang,
+        brand,
+        groupName: data.groupName,
+        dateStr: data.dateStr,
+        nightsArr: data.nightsArr,
+        whatsappPhone: brand.hotelPhone,
+        fileName: `archive-group-${data.groupName}.png`,
+        rooms: data.rooms,
+        totalGuests: data.totalGuests,
+        durationLabel: data.durationLabel,
+        grandTotalAmount: data.grandTotalAmount,
+      };
+      if (mode === 'share' && onShare) {
+        onShare(payload, {
+          fileName: `archive-group-${data.groupName}.png`,
+          whatsappPhone: brand.hotelPhone,
         });
       } else {
-        setCaptureData(data);
-        setTimeout(async () => {
-          try {
-            await captureElementToPngAndShare(
-              captureRef.current,
-              `archive-group-${data.groupName}.png`,
-              brand.hotelPhone
-            );
-          } catch (err) {
-            showAlert(
-              t.error,
-              err instanceof Error ? trError(err.message) : t.archErrLoadDetails,
-              'error'
-            );
-          } finally {
-            setBusyKey('');
-          }
-        }, 90);
-        return;
+        onPrint(payload);
       }
     } catch (err) {
       showAlert(
@@ -1286,7 +986,6 @@ export const ArchivedGroupsModal: React.FC<{
                 className="hotel-input w-full ps-10 pe-4 py-2.5 text-sm"
               />
             </div>
-            <DocumentLangSelector value={docLang} onChange={setDocLang} compact />
           </div>
 
           <div className="p-4 overflow-y-auto space-y-2.5">
@@ -1328,19 +1027,23 @@ export const ArchivedGroupsModal: React.FC<{
                       type="button"
                       disabled={Boolean(busyKey)}
                       onClick={() => handleAction(g, 'print')}
-                      className="btn-grad-primary min-h-[38px] px-3 text-xs disabled:opacity-50"
+                      aria-label={t.print}
+                      title={t.print}
+                      className="btn-grad-primary w-10 h-10 p-0 sm:w-auto sm:h-auto sm:min-h-[38px] sm:px-3 text-xs inline-flex items-center justify-center gap-1.5 disabled:opacity-50"
                     >
-                      <Printer className="w-3.5 h-3.5" />
-                      <span>{t.print}</span>
+                      <Printer className="w-4 h-4 sm:w-3.5 sm:h-3.5 shrink-0" />
+                      <span className="hidden sm:inline">{t.print}</span>
                     </button>
                     <button
                       type="button"
                       disabled={Boolean(busyKey)}
                       onClick={() => handleAction(g, 'share')}
-                      className="btn-grad-success min-h-[38px] px-3 text-xs disabled:opacity-50"
+                      aria-label={t.adminSharePngBtn}
+                      title={t.adminSharePngBtn}
+                      className="btn-grad-success w-10 h-10 p-0 sm:w-auto sm:h-auto sm:min-h-[38px] sm:px-3 text-xs inline-flex items-center justify-center gap-1.5 disabled:opacity-50"
                     >
-                      <Share2 className="w-3.5 h-3.5" />
-                      <span>{t.share}</span>
+                      <Share2 className="w-4 h-4 sm:w-3.5 sm:h-3.5 shrink-0" />
+                      <span className="hidden sm:inline">{t.adminSharePngBtn}</span>
                     </button>
                   </div>
                 </div>
@@ -1356,59 +1059,6 @@ export const ArchivedGroupsModal: React.FC<{
         </div>
       </div>
 
-      {/* Off-screen PNG capture for Archived Group */}
-      {captureData && (
-        <div className="fixed -left-[9999px] top-0 pointer-events-none" aria-hidden="true">
-          <div ref={captureRef} dir={docI18n.dir} lang={docLang} className="report-capture-card">
-            <UnifiedPrintHeader
-              lang={docLang}
-              brand={brand}
-              title={docI18n.tf('archCaptureTitle', { name: captureData.groupName })}
-              subtitle={docI18n.tf('archCaptureSubtitle', { date: captureData.dateStr })}
-              compact
-            />
-            <div className="grid grid-cols-3 gap-2.5">
-              {captureData.rooms.map((rm) => (
-                <div
-                  key={`${rm.number}-${rm.guestName}`}
-                  className="border border-slate-800 bg-slate-50 rounded-lg p-2.5 text-xs space-y-1.5"
-                >
-                  <div className="font-bold border-b border-slate-300 pb-1">
-                    {docI18n.t.publicRoomUnit} {rm.number}
-                  </div>
-                  <div>
-                    <strong>{docI18n.t.printGuestCol}</strong> {rm.guestName || '-'}
-                  </div>
-                  <div className="tabular-nums">
-                    <strong>{docI18n.t.printGuestsCol}</strong> {rm.guestsCount}
-                  </div>
-                  <div className="font-extrabold text-emerald-800 border-t border-slate-300 pt-1 tabular-nums">
-                    {docI18n.t.archRoomTotalShort} {rm.roomTotal.toLocaleString()} {docI18n.t.currencyIqd}
-                  </div>
-                </div>
-              ))}
-            </div>
-            <div className="grid grid-cols-4 gap-2.5 mt-4 pt-3 border-t-2 border-slate-900 text-center text-xs font-bold">
-              <div className="border border-slate-800 rounded-lg p-2 bg-slate-100">
-                {docI18n.t.printRoomsCountLine} {captureData.rooms.length}
-              </div>
-              <div className="border border-slate-800 rounded-lg p-2 bg-slate-100">
-                {docI18n.t.printTotalGuestsLine} {captureData.totalGuests}
-              </div>
-              <div className="border border-slate-800 rounded-lg p-2 bg-slate-100">
-                {docI18n.t.printDurationLine} {captureData.durationLabel}
-              </div>
-              <div className="border border-emerald-700 rounded-lg p-2 bg-emerald-50 text-emerald-900 tabular-nums">
-                {docI18n.t.archGrandTotalShort} {captureData.grandTotalAmount.toLocaleString()}{' '}
-                {docI18n.t.currencyIqd}
-              </div>
-            </div>
-            <div className="text-center mt-4 pt-2 border-t border-slate-300">
-              <ProgramIconImg className="program-footer-icon mx-auto" showSupportPhone />
-            </div>
-          </div>
-        </div>
-      )}
     </>
   );
 };

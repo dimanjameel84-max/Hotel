@@ -40,15 +40,20 @@ import {
   RefreshCw,
   RotateCcw,
   Search,
-  Settings,
   ShieldAlert,
   Sparkles,
   UserCheck,
+  UserCog,
   UserMinus,
   Wrench,
 } from 'lucide-react';
 import { OfflineSyncBlockingOverlay } from './components/OfflineSyncWidget';
-import { PrintSheet, type PrintPayload } from './components/PrintSheet';
+import {
+  PrintPreviewModal,
+  PrintSheet,
+  type PrintPayload,
+  type PrintPreviewRequest,
+} from './components/PrintSheet';
 import { PublicHomeView } from './components/PublicHomeView';
 
 const AdminConsole = lazy(() =>
@@ -59,9 +64,6 @@ const DailyExpenseModal = lazy(() =>
 );
 const ArchivedGroupsModal = lazy(() =>
   import('./components/DashboardModals').then((m) => ({ default: m.ArchivedGroupsModal }))
-);
-const CompanyGroupReportModal = lazy(() =>
-  import('./components/DashboardModals').then((m) => ({ default: m.CompanyGroupReportModal }))
 );
 const GroupCheckoutModal = lazy(() =>
   import('./components/DashboardModals').then((m) => ({ default: m.GroupCheckoutModal }))
@@ -107,10 +109,26 @@ import {
   setOnSyncStateRefresh,
 } from './lib/api';
 import { subscribeStaffServiceRequests, syncServiceRoomNumbers } from './lib/guestServices';
-import { getSavedLanguage, translateBackendMessage, TRANSLATIONS, useI18n } from './lib/i18n';
+import {
+  getI18nForLang,
+  getSavedLanguage,
+  translateBackendMessage,
+  TRANSLATIONS,
+  useI18n,
+} from './lib/i18n';
 import { triggerSync } from './lib/offlineSyncEngine';
 import {
+  getPinAttemptMessage,
+  getPinAttemptStatus,
+  isInvalidPinError,
+  recordPinFailure,
+  recordPinSuccess,
+  resetPinAttemptsForScope,
+  usePinAttemptStatus,
+} from './lib/pinAttemptLimiter';
+import {
   compareFloors,
+  compareRoomNumbers,
   computeStoredRoomPricing,
   extractFriendlyErrorMessage,
   formatDateWithWeekday,
@@ -152,7 +170,6 @@ const ROOM_TYPES_LIST = ['مفردة', 'مزدوجة', 'ثلاثية', 'رباع
 export default function App() {
   const { lang, t, tf, trStatus, trType, trError, isRtl } = useI18n();
   const [view, setView] = useState<AppView>('loading');
-  const [splashPhase, setSplashPhase] = useState<'active' | 'exiting' | 'gone'>('active');
   const [publicState, setPublicState] = useState<PublicStateResponse | null>(null);
   const [appState, setAppState] = useState<AppStateResponse | null>(null);
   const [currentUser, setCurrentUser] = useState<{ role: UserRole; name: string } | null>(null);
@@ -190,6 +207,8 @@ export default function App() {
   // Login state
   const [loginUser, setLoginUser] = useState('__ADMIN__');
   const [loginPass, setLoginPass] = useState('');
+  const [rememberBrowser, setRememberBrowser] = useState(false);
+  const loginAttemptStatus = usePinAttemptStatus('login', loginUser);
   const [googleAuth, setGoogleAuth] = useState<{
     signedIn: boolean;
     email: string;
@@ -262,7 +281,6 @@ export default function App() {
   const [transferResInitialRow, setTransferResInitialRow] = useState<number | undefined>(undefined);
   const [showGroupCheckout, setShowGroupCheckout] = useState(false);
   const [showHotelMap, setShowHotelMap] = useState(false);
-  const [showGroupReport, setShowGroupReport] = useState(false);
   const [showArchivedGroups, setShowArchivedGroups] = useState(false);
   const [showDailyExpense, setShowDailyExpense] = useState(false);
   const [archiveSyncRev, setArchiveSyncRev] = useState(0);
@@ -281,8 +299,9 @@ export default function App() {
   const seenServiceIdsRef = useRef<Set<string>>(new Set());
   const serviceInitDoneRef = useRef(false);
 
-  // Print sheet
+  // Print sheet & unified preview
   const [printPayload, setPrintPayload] = useState<PrintPayload | null>(null);
+  const [printPreview, setPrintPreview] = useState<PrintPreviewRequest | null>(null);
 
   const showAlert = useCallback(
     (
@@ -330,8 +349,45 @@ export default function App() {
 
   const didBootstrapRef = useRef(false);
 
-  const loadBootstrap = useCallback(async () => {
+  const loadBootstrap = useCallback(async (opts?: { afterLogout?: boolean }) => {
     try {
+      // Fast-path: restore an existing valid Admin or Employee session directly
+      // without fetching the public room catalog (saves up to 200+ Firestore reads).
+      if (!opts?.afterLogout) {
+        const restored = await authHelpers
+          .tryRestoreSession()
+          .catch(() => ({ restored: false as const }));
+        if (restored.restored && restored.role && restored.name) {
+          if (restored.token) setAuthToken(restored.token);
+          try {
+            const state = await api.getState({
+              includeAdminCollections: restored.role === 'ADMIN',
+            });
+            setSetupShowcaseDismissed(true);
+            setGoogleAuth({
+              signedIn: true,
+              email: restored.email || '',
+              authorized: true,
+            });
+            if (state.isExpired) {
+              const curLang = getSavedLanguage();
+              const curT = TRANSLATIONS[curLang];
+              setExpiredMessage(
+                state.message ? translateBackendMessage(state.message, curLang) : curT.expiredDefaultMsg
+              );
+              setView('expired');
+              return;
+            }
+            setCurrentUser({ role: restored.role, name: restored.name });
+            setAppState(state);
+            setView(restored.role === 'ADMIN' ? 'admin' : 'dashboard');
+            return;
+          } catch {
+            // Fall through cleanly to public bootstrap if state cannot be restored
+          }
+        }
+      }
+
       const [pub, gStatus] = await Promise.all([
         api.getPublicState(),
         authHelpers.getCurrentGoogleAuthStatus().catch(() => ({
@@ -362,39 +418,12 @@ export default function App() {
         setView('setup');
       } else {
         setSetupShowcaseDismissed(true);
-        const restored = await authHelpers.tryRestoreSession().catch(() => ({ restored: false as const }));
-        if (restored.restored && restored.role && restored.name) {
-          if (restored.token) setAuthToken(restored.token);
-          try {
-            const state = await api.getState({
-              includeAdminCollections: restored.role === 'ADMIN',
-            });
-            setCurrentUser({ role: restored.role, name: restored.name });
-            setAppState(state);
-            setView(restored.role === 'ADMIN' ? 'admin' : 'dashboard');
-            return;
-          } catch {
-            // Fall back to public view cleanly if state cannot be restored
-          }
-        }
-        setView('public');
+        setView(opts?.afterLogout ? 'login' : 'public');
       }
     } catch {
       setView('welcome');
     }
   }, []);
-
-  useEffect(() => {
-    if (view !== 'loading' && splashPhase === 'active') {
-      setSplashPhase('exiting');
-    }
-  }, [view, splashPhase]);
-
-  useEffect(() => {
-    if (splashPhase !== 'exiting') return;
-    const exitTimer = window.setTimeout(() => setSplashPhase('gone'), 320);
-    return () => window.clearTimeout(exitTimer);
-  }, [splashPhase]);
 
   useEffect(() => {
     setOnSessionExpired(() => {
@@ -406,7 +435,6 @@ export default function App() {
       setShowTransferRes(false);
       setShowGroupCheckout(false);
       setShowHotelMap(false);
-      setShowGroupReport(false);
       setShowArchivedGroups(false);
       setShowDailyExpense(false);
       loadBootstrap();
@@ -427,7 +455,7 @@ export default function App() {
       loadBootstrap();
       try {
         const sp = new URLSearchParams(window.location.search);
-        if (sp.get('dev') === '1' || window.location.hash === '#dev') {
+        if (sp.get('dev') === '83' || window.location.hash === '#dev') {
           setShowDevModal(true);
         }
       } catch {
@@ -436,11 +464,15 @@ export default function App() {
     }
   }, [loadBootstrap, showAlert]);
 
+  const isStaffViewActive = view === 'dashboard' || view === 'admin';
+  const activeUserRole = currentUser?.role || null;
+  const activeUserName = currentUser?.name || '';
+
   // Real-time multi-device sync for authenticated dashboard & admin views
   useEffect(() => {
-    if (!currentUser || (view !== 'dashboard' && view !== 'admin')) return;
+    if (!activeUserRole || !isStaffViewActive) return;
     const unsub = api.subscribeHotelState({
-      includeAdminCollections: currentUser.role === 'ADMIN',
+      includeAdminCollections: activeUserRole === 'ADMIN',
       onState: (freshState, meta) => {
         setAppState(freshState);
         setSelectedRoom((prevRoom) =>
@@ -465,7 +497,7 @@ export default function App() {
       },
     });
     return unsub;
-  }, [currentUser, view]);
+  }, [activeUserRole, activeUserName, isStaffViewActive]);
 
   // Real-time availability & hotel info sync for public landing view
   useEffect(() => {
@@ -569,6 +601,45 @@ export default function App() {
       printFallbackRef.current = setTimeout(cleanup, 1200);
     }, 150);
   }, []);
+
+  const handleRequestPrint = useCallback(
+    (payload: PrintPayload) => {
+      setPrintPreview({
+        payload,
+        defaultAction: 'print',
+        whatsappPhone: payload.whatsappPhone,
+        fileName: payload.fileName,
+        onShareError: () => showAlert(t.error, t.errGenericOp, 'error'),
+      });
+    },
+    [showAlert, t.errGenericOp, t.error]
+  );
+
+  const handleRequestExport = useCallback(
+    (payload: PrintPayload) => {
+      setPrintPreview({
+        payload,
+        defaultAction: 'export',
+        whatsappPhone: payload.whatsappPhone,
+        fileName: payload.fileName,
+        onShareError: () => showAlert(t.error, t.errGenericOp, 'error'),
+      });
+    },
+    [showAlert, t.errGenericOp, t.error]
+  );
+
+  const handleRequestShare = useCallback(
+    (payload: PrintPayload, opts?: { fileName?: string; whatsappPhone?: string }) => {
+      setPrintPreview({
+        payload,
+        defaultAction: 'share',
+        whatsappPhone: opts?.whatsappPhone ?? payload.whatsappPhone,
+        fileName: opts?.fileName ?? payload.fileName,
+        onShareError: () => showAlert(t.error, t.errGenericOp, 'error'),
+      });
+    },
+    [showAlert, t.errGenericOp, t.error]
+  );
 
   const handleStateUpdated = useCallback((next: AppStateResponse) => {
     setAppState(next);
@@ -700,16 +771,22 @@ export default function App() {
 
   const handleLoginSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
+    const liveStatus = getPinAttemptStatus('login', loginUser);
+    if (liveStatus.isDisabled) {
+      return showAlert(t.loginErrorTitle, getPinAttemptMessage(liveStatus, lang), 'error');
+    }
     if (!loginPass.trim()) return showAlert(t.notice, t.loginEnterPassWarn, 'warn');
     setBusy(true);
     try {
-      const res = await api.login(loginUser, loginPass);
+      const res = await api.login(loginUser, loginPass, rememberBrowser);
       if (res.expired) {
         setExpiredMessage(res.message ? trError(res.message) : t.expiredDefaultMsg);
         setView('expired');
         return;
       }
       if (res.success && res.token && res.role && res.name) {
+        recordPinSuccess('login', loginUser);
+        resetPinAttemptsForScope('verify');
         setAuthToken(res.token);
         setCurrentUser({ role: res.role, name: res.name });
         setLoginPass('');
@@ -724,6 +801,13 @@ export default function App() {
         setView(res.role === 'ADMIN' ? 'admin' : 'dashboard');
       }
     } catch (err) {
+      if (isInvalidPinError(err)) {
+        const nextStatus = recordPinFailure('login', loginUser);
+        if (nextStatus.isDisabled) {
+          showAlert(t.loginErrorTitle, getPinAttemptMessage(nextStatus, lang), 'error');
+          return;
+        }
+      }
       showAlert(
         t.loginErrorTitle,
         extractFriendlyErrorMessage(err, t.loginErrorFallback),
@@ -735,16 +819,38 @@ export default function App() {
   };
 
   const handleLogout = async () => {
+    const prevEmployees = appState?.employees?.map((emp) => ({ name: emp.name }));
     try {
       await api.logout();
     } catch {
       // ignore
     }
+    resetPinAttemptsForScope('verify');
     clearAuthToken();
+    setSelectedRoom(null);
+    setShowTransferGuest(false);
+    setShowTransferRes(false);
+    setShowGroupCheckout(false);
+    setShowHotelMap(false);
+    setShowArchivedGroups(false);
+    setShowDailyExpense(false);
+    setShowServiceRequestsModal(false);
+    setShowGuideOverlay(false);
+    setLoginUser('__ADMIN__');
+    setLoginPass('');
+    setRememberBrowser(false);
     setCurrentUser(null);
     setAppState(null);
     setUndoItem(null);
-    await loadBootstrap();
+
+    if (publicState && publicState.isSetup && !publicState.needsAuth && !publicState.isExpired) {
+      if (prevEmployees) {
+        setPublicState((prev) => (prev ? { ...prev, employees: prevEmployees } : prev));
+      }
+      setView('login');
+      return;
+    }
+    await loadBootstrap({ afterLogout: true });
   };
 
   const handleRefreshData = async () => {
@@ -907,7 +1013,7 @@ export default function App() {
         if (!hay.includes(q)) return false;
       }
       return true;
-    });
+    }).sort((a, b) => compareRoomNumbers(a.number, b.number) || a.rowIndex - b.rowIndex);
   }, [
     rooms,
     deferredSearchQuery,
@@ -1047,22 +1153,22 @@ export default function App() {
             .filter(Boolean)
         )
       )
-        .sort((a, b) => a.localeCompare(b, undefined, { numeric: true, sensitivity: 'base' }))
+        .sort(compareRoomNumbers)
         .join('|'),
     [appState?.rooms]
   );
 
   useEffect(() => {
-    if (!currentUser || !activeHotelId || !allRoomNumbersKey) return;
+    if (!activeUserRole || !activeHotelId || !allRoomNumbersKey) return;
     void syncServiceRoomNumbers(activeHotelId, allRoomNumbersKey.split('|'));
-  }, [currentUser, activeHotelId, allRoomNumbersKey]);
+  }, [activeUserRole, activeHotelId, allRoomNumbersKey]);
 
   const tfRef = useRef(tf);
   tfRef.current = tf;
 
   // Subscribe to live guest service requests when staff is logged in
   useEffect(() => {
-    if (!currentUser || !activeHotelId || (view !== 'dashboard' && view !== 'admin')) {
+    if (!activeUserRole || !activeHotelId || !isStaffViewActive) {
       setServiceRequests([]);
       serviceInitDoneRef.current = false;
       seenServiceIdsRef.current = new Set();
@@ -1117,8 +1223,14 @@ export default function App() {
         }
       }
     });
-    return unsub;
-  }, [currentUser, activeHotelId, view]);
+    return () => {
+      unsub();
+      if (toastTimerRef.current) {
+        clearTimeout(toastTimerRef.current);
+        toastTimerRef.current = null;
+      }
+    };
+  }, [activeUserRole, activeHotelId, isStaffViewActive]);
 
   const { pendingServiceCount, openRequestsByRoom, totalOpenServiceRequests } = useMemo(() => {
     let pending = 0;
@@ -1151,7 +1263,7 @@ export default function App() {
         {/* Top Banner */}
         <header
           ref={topHeaderRef}
-          className={`banner shrink-0 ${
+          className={`banner rtm-mobile-header shrink-0 ${
             view === 'dashboard' && appState && currentUser
               ? 'dashboard-l-banner sticky top-0 z-20 !rounded-none !mb-0 !py-3 !shadow-none !border-b-0'
               : 'mb-4'
@@ -1160,25 +1272,41 @@ export default function App() {
           <div
             className={`${
               view === 'dashboard' && appState && currentUser
-                ? 'w-full px-3 sm:px-5'
-                : 'max-w-7xl mx-auto px-3 sm:px-4'
+                ? 'w-full px-3 sm:px-5 rtm-hdr-inner-dash'
+                : currentUser && view === 'admin'
+                  ? 'max-w-7xl mx-auto px-3 sm:px-4 rtm-hdr-inner-auth'
+                  : 'max-w-7xl mx-auto px-3 sm:px-4'
             } flex justify-between items-center flex-wrap sm:flex-nowrap gap-2 sm:gap-3`}
           >
-            <div className="flex items-center gap-2 sm:gap-3 min-w-0 flex-1">
+            <div className="rtm-hdr-brand-group flex items-center gap-2 sm:gap-3 min-w-0 flex-1">
               <HotelIconImg
                 brand={brand}
                 alt={activeHotelName}
-                className="w-10 h-10 rounded-xl object-cover bg-[#0f172a] border border-white/25 shrink-0"
+                className="rtm-hdr-icon w-9 h-9 sm:w-10 sm:h-10 rounded-xl object-cover bg-[#0f172a] border border-white/25 shrink-0"
               />
-              <div className="min-w-0">
-                <h2 className="mb-0 text-lg sm:text-2xl font-extrabold tracking-tight truncate">
+              <div
+                className={`flex flex-col justify-center min-w-0 sm:h-10 ${
+                  currentUser && (view === 'dashboard' || view === 'admin')
+                    ? 'hidden sm:flex'
+                    : ''
+                }`}
+              >
+                <h2 className="mb-0 text-lg sm:text-[18px] sm:leading-[1.15] font-extrabold tracking-tight truncate">
                   {activeHotelName}
                 </h2>
+                {currentUser && (
+                  <div className="hidden sm:inline-flex items-center self-start gap-1.5 rounded-md bg-white/12 border border-white/15 px-2 py-0.5 text-[10px] sm:leading-none font-bold text-sky-100 max-w-full sm:mt-0.5">
+                    <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 shrink-0" />
+                    <span className="truncate">
+                      {currentUser.role === 'ADMIN' ? t.loginAdminLabel : currentUser.name}
+                    </span>
+                  </div>
+                )}
               </div>
             </div>
 
             <div className="flex flex-col items-end gap-1.5 shrink-0 ms-auto">
-              <div className="flex items-center flex-nowrap gap-1 sm:gap-2">
+              <div className="rtm-hdr-actions flex items-center flex-nowrap gap-1 sm:gap-2">
                 {currentUser && <OfflineIndicator />}
               {currentUser && (view === 'dashboard' || view === 'admin') && (
                 <button
@@ -1189,7 +1317,7 @@ export default function App() {
                   }}
                   aria-label={t.gsHeaderBellAria}
                   title={t.gsHeaderBellAria}
-                  className="relative btn bg-white/15 hover:bg-white/25 border border-white/25 rounded-xl text-white w-[32px] h-[32px] min-h-[32px] sm:w-[38px] sm:h-[38px] sm:min-h-[38px] p-0 shrink-0 inline-flex items-center justify-center transition cursor-pointer"
+                  className="rtm-hdr-btn relative btn bg-white/15 hover:bg-white/25 border border-white/25 rounded-xl text-white w-[32px] h-[32px] min-h-[32px] sm:w-[38px] sm:h-[38px] sm:min-h-[38px] p-0 shrink-0 inline-flex items-center justify-center transition cursor-pointer"
                 >
                   {pendingServiceCount > 0 ? (
                     <BellRing className="w-3.5 h-3.5 sm:w-4 sm:h-4 text-amber-300" />
@@ -1197,7 +1325,7 @@ export default function App() {
                     <Bell className="w-3.5 h-3.5 sm:w-4 sm:h-4" />
                   )}
                   {pendingServiceCount > 0 && (
-                    <span className="absolute -top-1 -end-1 min-w-[16px] h-[16px] px-1 rounded-full bg-rose-600 text-white text-[9px] font-extrabold inline-flex items-center justify-center border border-white tabular-nums">
+                    <span className="rtm-hdr-count-badge absolute -top-1 -end-1 min-w-[16px] h-[16px] px-1 rounded-full bg-rose-600 text-white text-[9px] font-extrabold inline-flex items-center justify-center border border-white tabular-nums">
                       {pendingServiceCount > 9 ? '9+' : pendingServiceCount}
                     </span>
                   )}
@@ -1212,7 +1340,7 @@ export default function App() {
                   type="button"
                   onClick={() => void handleRefreshData()}
                   disabled={refreshingData}
-                  className="btn bg-white/15 hover:bg-white/25 border border-white/25 rounded-xl text-white w-[32px] h-[32px] min-h-[32px] sm:w-[38px] sm:h-[38px] sm:min-h-[38px] p-0 shrink-0 inline-flex items-center justify-center transition cursor-pointer disabled:opacity-60"
+                  className="rtm-hdr-btn btn bg-white/15 hover:bg-white/25 border border-white/25 rounded-xl text-white w-[32px] h-[32px] min-h-[32px] sm:w-[38px] sm:h-[38px] sm:min-h-[38px] p-0 shrink-0 inline-flex items-center justify-center transition cursor-pointer disabled:opacity-60"
                   aria-label={t.refreshDataBtn}
                   title={t.refreshDataBtn}
                 >
@@ -1223,7 +1351,7 @@ export default function App() {
                 <button
                   type="button"
                   onClick={handleLogout}
-                  className="btn-grad-danger rounded-xl w-[32px] h-[32px] min-h-[32px] p-0 sm:w-auto sm:h-[38px] sm:min-h-[38px] sm:px-3 sm:py-1.5 text-xs shrink-0 inline-flex items-center justify-center gap-1.5"
+                  className="rtm-hdr-btn btn-grad-danger rounded-xl w-[32px] h-[32px] min-h-[32px] p-0 sm:w-auto sm:h-[38px] sm:min-h-[38px] sm:px-3 sm:py-1.5 text-xs shrink-0 inline-flex items-center justify-center gap-1.5"
                   aria-label={t.logoutBtn}
                   title={t.logoutBtn}
                 >
@@ -1232,12 +1360,6 @@ export default function App() {
                 </button>
               )}
               </div>
-              {currentUser && (
-                <div className="inline-flex items-center gap-1.5 rounded-md bg-white/12 border border-white/15 px-2 py-0.5 text-[11px] font-bold text-sky-100">
-                  <span className="w-1.5 h-1.5 rounded-full bg-emerald-400" />
-                  <span>{currentUser.role === 'ADMIN' ? t.loginAdminLabel : currentUser.name}</span>
-                </div>
-              )}
             </div>
           </div>
         </header>
@@ -1251,59 +1373,22 @@ export default function App() {
           }`}
         >
           {view === 'loading' && (
-            <div className="hidden sm:block max-w-md mx-auto mt-16 p-8 text-center">
-              <div className="w-10 h-10 border-4 border-[var(--theme-accent-primary)] border-t-transparent rounded-full animate-spin mx-auto mb-3" />
-              <p className="text-sm font-bold text-[var(--theme-text-muted)]">{t.syncingData}</p>
-            </div>
-          )}
-
-          {splashPhase !== 'gone' && (
-            <div
-              className={`sm:hidden fixed inset-0 z-[120] flex flex-col items-center justify-center px-6 rtm-splash-overlay ${
-                splashPhase === 'exiting' ? 'is-exiting' : ''
-              }`}
-              role="status"
-              aria-live="polite"
-              aria-label={t.syncingData}
-            >
-              <div className="relative flex items-center justify-center mb-5">
-                <div
-                  className="rtm-splash-glow absolute w-36 h-36 rounded-full"
-                  aria-hidden="true"
+            <>
+              <div className="hidden sm:block max-w-md mx-auto mt-16 p-8 text-center">
+                <div className="w-10 h-10 border-4 border-[var(--theme-accent-primary)] border-t-transparent rounded-full animate-spin mx-auto mb-3" />
+                <p className="text-sm font-bold text-[var(--theme-text-muted)]">{t.syncingData}</p>
+              </div>
+              <div className="sm:hidden fixed inset-0 z-[120] flex items-center justify-center bg-[var(--app-bg)]">
+                <img
+                  src="/pwa-192x192.png"
+                  alt="RTM"
+                  width={64}
+                  height={64}
+                  decoding="async"
+                  className="w-16 h-16 rounded-2xl object-contain"
                 />
-                <div className="rtm-splash-logo relative w-20 h-20 rounded-[22px] p-2 bg-[var(--app-surface)] shadow-xl border border-[var(--theme-border-soft)] flex items-center justify-center">
-                  <img
-                    src="/pwa-192x192.png"
-                    alt="RTM"
-                    width={64}
-                    height={64}
-                    decoding="async"
-                    className="w-full h-full object-contain rounded-[14px]"
-                  />
-                </div>
               </div>
-
-              <div
-                dir="ltr"
-                className="flex items-center gap-2 text-2xl font-extrabold tracking-[0.22em] text-[var(--theme-text-main)]"
-                aria-hidden="true"
-              >
-                <span className="rtm-splash-letter rtm-splash-letter-1">R</span>
-                <span className="rtm-splash-letter rtm-splash-letter-2">T</span>
-                <span className="rtm-splash-letter rtm-splash-letter-3">M</span>
-              </div>
-
-              <p className="rtm-splash-sub mt-2 text-xs font-semibold text-[var(--theme-text-muted)] text-center">
-                {t.syncingData}
-              </p>
-
-              <div
-                className="mt-5 w-28 h-[2.5px] rounded-full bg-[var(--theme-border-soft)] overflow-hidden"
-                aria-hidden="true"
-              >
-                <div className="rtm-splash-bar-fill h-full rounded-full" />
-              </div>
-            </div>
+            </>
           )}
 
           {/* Welcome View (First-time launch without hotel param or active Google user) */}
@@ -1313,6 +1398,7 @@ export default function App() {
                 <img
                   src={PROGRAM_ICON_URL}
                   alt={t.defaultBrandTitle}
+                  decoding="async"
                   className="w-16 h-16 rounded-2xl mx-auto object-cover shadow-md border border-[var(--theme-border-soft)]"
                 />
                 <h4 className="font-extrabold text-xl text-[var(--theme-accent-primary)] mb-0">
@@ -1607,17 +1693,34 @@ export default function App() {
                     <input
                       type="password"
                       autoFocus
+                      disabled={loginAttemptStatus.isDisabled}
                       value={loginPass}
                       onChange={(e) => setLoginPass(e.target.value)}
                       placeholder="••••••"
-                      className="hotel-input w-full px-3.5 py-2.5"
+                      className="hotel-input w-full px-3.5 py-2.5 disabled:opacity-55"
                     />
                   </div>
 
+                  <label className="flex items-center gap-2 text-xs font-semibold text-[var(--theme-text-muted)] cursor-pointer select-none">
+                    <input
+                      type="checkbox"
+                      checked={rememberBrowser}
+                      onChange={(e) => setRememberBrowser(e.target.checked)}
+                      className="w-4 h-4 rounded accent-[var(--theme-accent-primary)] cursor-pointer"
+                    />
+                    <span>{t.loginRememberBrowser}</span>
+                  </label>
+
+                  {loginAttemptStatus.isDisabled && (
+                    <p className="text-xs font-bold text-rose-600 dark:text-rose-400 text-center mb-0">
+                      {getPinAttemptMessage(loginAttemptStatus, lang)}
+                    </p>
+                  )}
+
                   <button
                     type="submit"
-                    disabled={busy}
-                    className="btn-grad-primary w-full py-2.5 text-sm min-h-[46px]"
+                    disabled={busy || loginAttemptStatus.isDisabled}
+                    className="btn-grad-primary w-full py-2.5 text-sm min-h-[46px] disabled:opacity-55"
                   >
                     {t.loginSubmitBtn}
                   </button>
@@ -1771,7 +1874,7 @@ export default function App() {
 
               return (
                 <nav
-                  className={`sidebar-scroll-hidden overflow-x-hidden ${
+                  className={`overflow-x-clip ${
                     expanded
                       ? 'px-2 pb-2 space-y-1'
                       : 'px-1.5 pb-2 flex flex-col gap-1'
@@ -1850,7 +1953,7 @@ export default function App() {
                     key: 'ALL',
                     label: t.sidebarAllRooms,
                     count: stats.total,
-                    icon: <LayoutGrid className="w-4 h-4" />,
+                    icon: <BedDouble className="w-4 h-4" />,
                     iconColor: 'text-sky-200',
                   })}
                   {renderStatusItem({
@@ -1945,7 +2048,56 @@ export default function App() {
                       label: t.dashGroupReportBtn,
                       icon: <Briefcase className="w-4 h-4" />,
                       iconColor: 'text-sky-200',
-                      onClick: () => setShowGroupReport(true),
+                      onClick: () => {
+                        if (!appState) return;
+                        const groupName = companyFilter;
+                        const groupRooms = appState.rooms.filter(
+                          (r) => String(r.companyName || '').trim() === groupName
+                        );
+                        let totalGuests = 0;
+                        let grandTotalAmount = 0;
+                        const nightsArr: number[] = [];
+                        const mapped = groupRooms.map((r) => {
+                          const p = computeStoredRoomPricing(r);
+                          totalGuests += p.guestsCount;
+                          grandTotalAmount += p.finalTotal;
+                          nightsArr.push(p.nights);
+                          return {
+                            number: r.number,
+                            type: r.type,
+                            guestName: r.guestName,
+                            guestsCount: p.guestsCount,
+                            nights: p.nights,
+                            fromDate: r.fromDate,
+                            toDate: r.toDate,
+                            personPrice: p.personPrice,
+                            nightlyRate: p.nightlyRate,
+                            roomTotal: p.finalTotal,
+                          };
+                        });
+                        const docI18n = getI18nForLang(lang);
+                        const uniq = Array.from(new Set(nightsArr));
+                        const docDurationLabel =
+                          uniq.length === 1
+                            ? `${uniq[0]} ${docI18n.t.daysSuffix}`
+                            : docI18n.tf('variedDuration', { list: nightsArr.join(' / ') });
+                        const nowMs = Date.now();
+                        handleRequestExport({
+                          kind: 'group_report',
+                          lang,
+                          brand,
+                          groupName,
+                          dateStr: new Date(nowMs).toLocaleDateString(docI18n.dateLocale),
+                          dateMs: nowMs,
+                          nightsArr,
+                          whatsappPhone: brand.hotelPhone,
+                          fileName: `group-${groupName}.png`,
+                          rooms: mapped,
+                          totalGuests,
+                          durationLabel: docDurationLabel,
+                          grandTotalAmount,
+                        });
+                      },
                     })}
                   {renderActionItem({
                     key: 'hotel-map',
@@ -1962,17 +2114,7 @@ export default function App() {
                     onClick: () => setShowDailyExpense(true),
                   })}
 
-                  {/* الإدارة (Admin Only — single direct button) */}
-                  {currentUser.role === 'ADMIN' &&
-                    renderActionItem({
-                      key: 'admin-console',
-                      label: t.dashAdminBtn,
-                      icon: <Settings className="w-4 h-4" />,
-                      iconColor: 'text-white',
-                      onClick: () => setView('admin'),
-                    })}
-
-                  {/* التعليمات والإرشادات (Independent button directly below Admin — Staff & Admin only) */}
+                  {/* التعليمات والإرشادات (Independent button — Staff & Admin only) */}
                   {renderActionItem({
                     key: 'guide-booklet',
                     label: t.sidebarGuideBtn,
@@ -2039,10 +2181,58 @@ export default function App() {
                           )}
                         </button>
                       </div>
+                      {currentUser && currentUser.role === 'ADMIN' && (
+                        <div className={sidebarCollapsed ? 'px-1.5 pt-1.5 shrink-0' : 'px-2 pt-2 shrink-0 flex justify-center md:block'}>
+                          <button
+                            type="button"
+                            onClick={() => setView('admin')}
+                            aria-label={t.dashAdminBtn}
+                            title={t.dashAdminBtn}
+                            className={`bg-white/15 hover:bg-white/25 border border-white/25 text-white shrink-0 transition cursor-pointer rounded-xl inline-flex items-center ${
+                              sidebarCollapsed
+                                ? 'w-9 h-9 mx-auto justify-center flex'
+                                : 'w-9 h-9 justify-center md:w-full md:h-auto md:min-h-[36px] md:px-2.5 md:py-1.5 md:justify-start md:gap-2 text-xs font-bold'
+                            }`}
+                          >
+                            <UserCog className="w-4 h-4 shrink-0" />
+                            {!sidebarCollapsed && (
+                              <span className="hidden md:inline truncate">{t.dashAdminBtn}</span>
+                            )}
+                          </button>
+                        </div>
+                      )}
+                      {currentUser &&
+                        (sidebarCollapsed
+                          ? (() => {
+                              const fullLabel =
+                                currentUser.role === 'ADMIN' ? t.loginAdminLabel : currentUser.name;
+                              const shortLabel =
+                                fullLabel.trim().split(/\s+/)[0] || fullLabel.trim();
+                              return (
+                                <div
+                                  className="sm:hidden mx-1 mt-1.5 mb-0.5 px-0.5 py-1.5 rounded-lg bg-white/12 border border-white/15 flex flex-col items-center justify-center gap-0.5 shrink-0 min-w-0"
+                                  title={fullLabel}
+                                  aria-label={fullLabel}
+                                >
+                                  <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 shrink-0" />
+                                  <span className="text-[9px] font-bold text-sky-50 leading-tight text-center truncate max-w-full px-0.5">
+                                    {shortLabel}
+                                  </span>
+                                </div>
+                              );
+                            })()
+                          : (
+                              <div className="sm:hidden mx-2 mt-2 mb-0.5 px-3 py-2 rounded-xl bg-white/12 border border-white/15 flex items-center gap-2 shrink-0">
+                                <span className="w-2 h-2 rounded-full bg-emerald-400 shrink-0" />
+                                <span className="text-xs font-bold text-sky-50 leading-snug break-words min-w-0">
+                                  {currentUser.role === 'ADMIN' ? t.loginAdminLabel : currentUser.name}
+                                </span>
+                              </div>
+                            ))}
                       <div
                         className={`${
                           sidebarCollapsed ? 'pt-1.5' : 'pt-2'
-                        } flex-1 min-h-0 overflow-y-auto sidebar-scroll-hidden md:flex-none md:overflow-visible`}
+                        } flex-1 min-h-0 overflow-y-auto sidebar-scroll-hidden mobile-sidebar-scroll md:flex-none md:overflow-visible`}
                       >
                         {renderSidebarNav(!sidebarCollapsed)}
                       </div>
@@ -2575,7 +2765,9 @@ export default function App() {
                 onThemeChange={setTheme}
                 onStateUpdated={handleStateUpdated}
                 onGoToDashboard={() => setView('dashboard')}
-                onPrint={handleTriggerPrint}
+                onPrint={handleRequestPrint}
+                onExport={handleRequestExport}
+                onShare={handleRequestShare}
                 showAlert={showAlert}
                 openServiceRequestsCount={totalOpenServiceRequests}
                 syncRevision={archiveSyncRev}
@@ -2613,7 +2805,9 @@ export default function App() {
               label,
             })
           }
-          onPrint={handleTriggerPrint}
+          onPrint={handleRequestPrint}
+          onDirectPrint={handleTriggerPrint}
+          onShare={handleRequestShare}
           showAlert={showAlert}
           hotelId={activeHotelId}
           openServiceRequestsCount={
@@ -2723,21 +2917,16 @@ export default function App() {
             rooms={appState.rooms}
             brand={brand}
             onClose={() => setShowHotelMap(false)}
-            onPrint={handleTriggerPrint}
-          />
-          <CompanyGroupReportModal
-            open={showGroupReport}
-            groupName={companyFilter}
-            rooms={appState.rooms}
-            brand={brand}
-            onClose={() => setShowGroupReport(false)}
-            onPrint={handleTriggerPrint}
+            onPrint={handleRequestPrint}
+            onExport={handleRequestExport}
+            onShare={handleRequestShare}
           />
           <ArchivedGroupsModal
             open={showArchivedGroups}
             brand={brand}
             onClose={() => setShowArchivedGroups(false)}
-            onPrint={handleTriggerPrint}
+            onPrint={handleRequestPrint}
+            onShare={handleRequestShare}
             showAlert={showAlert}
             syncRevision={archiveSyncRev}
           />
@@ -2759,7 +2948,7 @@ export default function App() {
                   .catch(() => undefined);
               }
             }}
-            onPrint={handleTriggerPrint}
+            onPrint={handleRequestPrint}
             showAlert={showAlert}
           />
         </Suspense>
@@ -2833,6 +3022,16 @@ export default function App() {
 
       {/* Auto-Sync Overlay */}
       <OfflineSyncBlockingOverlay />
+
+      {/* Unified Print & Share Preview Modal */}
+      <PrintPreviewModal
+        request={printPreview}
+        onClose={() => setPrintPreview(null)}
+        onConfirmPrint={(resolved) => {
+          setPrintPreview(null);
+          handleTriggerPrint(resolved);
+        }}
+      />
 
       {/* A4 Direct Print Sheet */}
       <PrintSheet payload={printPayload} />

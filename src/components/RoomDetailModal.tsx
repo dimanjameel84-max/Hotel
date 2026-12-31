@@ -4,6 +4,14 @@ import { api } from '../lib/api';
 import { deactivateRoomGuestPasses } from '../lib/guestServices';
 import { type AppLanguage, getI18nForLang, useI18n } from '../lib/i18n';
 import {
+  getPinAttemptMessage,
+  getPinAttemptStatus,
+  isInvalidPinError,
+  recordPinFailure,
+  recordPinSuccess,
+  usePinAttemptStatus,
+} from '../lib/pinAttemptLimiter';
+import {
   calcNightsBetweenDates,
   captureStructuredReceiptToPngAndShare,
   computeStayPricing,
@@ -54,6 +62,8 @@ interface Props {
   onStateUpdated: (next: AppStateResponse) => void;
   onCaptureUndo: (room: RoomData, label: string) => void;
   onPrint: (payload: PrintPayload) => void;
+  onDirectPrint?: (payload: PrintPayload) => void;
+  onShare?: (payload: PrintPayload, opts?: { fileName?: string; whatsappPhone?: string }) => void;
   showAlert: (
     title: string,
     msg: string,
@@ -78,6 +88,8 @@ export const RoomDetailModal: React.FC<Props> = ({
   onStateUpdated,
   onCaptureUndo,
   onPrint,
+  onDirectPrint,
+  onShare,
   showAlert,
   hotelId = '',
   openServiceRequestsCount = 0,
@@ -135,7 +147,6 @@ export const RoomDetailModal: React.FC<Props> = ({
   const [authUser, setAuthUser] = useState('__ADMIN__');
   const [authPass, setAuthPass] = useState('');
   const [showAskInvoiceModal, setShowAskInvoiceModal] = useState(false);
-  const [showResSendLangModal, setShowResSendLangModal] = useState(false);
   const [pendingResTicket, setPendingResTicket] = useState('');
   const [showPrintChoiceModal, setShowPrintChoiceModal] = useState(false);
   const [checkoutSerial, setCheckoutSerial] = useState('');
@@ -150,6 +161,13 @@ export const RoomDetailModal: React.FC<Props> = ({
   useEffect(() => {
     setDocLang(lang);
   }, [lang]);
+
+  const activeAuthActor = currentUser
+    ? currentUser.role === 'ADMIN'
+      ? '__ADMIN__'
+      : currentUser.name
+    : authUser;
+  const authAttemptStatus = usePinAttemptStatus('verify', activeAuthActor);
 
   useEffect(() => {
     if (currentUser) {
@@ -257,7 +275,6 @@ export const RoomDetailModal: React.FC<Props> = ({
     setShowDateConflictModal(false);
     setShowReceiptModal(false);
     setShowPrintChoiceModal(false);
-    setShowResSendLangModal(false);
     setShowAskInvoiceModal(false);
     setShowExtendPayModal(false);
     setShowCancelResModal(false);
@@ -361,7 +378,6 @@ export const RoomDetailModal: React.FC<Props> = ({
     showDateConflictModal ||
     showExtendPayModal ||
     Boolean(authAction) ||
-    showResSendLangModal ||
     showAskInvoiceModal ||
     showPrintChoiceModal ||
     showCancelResModal ||
@@ -868,10 +884,16 @@ export const RoomDetailModal: React.FC<Props> = ({
 
   const handleConfirmActor = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!authPass.trim() || !authAction) return showAlert(t.notice, t.loginEnterPassWarn, 'warn');
+    if (!authAction) return;
+    const liveStatus = getPinAttemptStatus('verify', activeAuthActor);
+    if (liveStatus.isDisabled) {
+      return showAlert(t.rmAuthErrTitle, getPinAttemptMessage(liveStatus, lang), 'error');
+    }
+    if (!authPass.trim()) return showAlert(t.notice, t.loginEnterPassWarn, 'warn');
     setBusy(true);
     try {
-      const res = await api.verifyActor(authUser, authPass);
+      const res = await api.verifyActor(activeAuthActor, authPass);
+      recordPinSuccess('verify', activeAuthActor);
       setAuthPass('');
       const ticket = res.ticket;
       const action = authAction;
@@ -905,6 +927,13 @@ export const RoomDetailModal: React.FC<Props> = ({
         setShowAskInvoiceModal(true);
       }
     } catch (err) {
+      if (isInvalidPinError(err)) {
+        const nextStatus = recordPinFailure('verify', activeAuthActor);
+        if (nextStatus.isDisabled) {
+          showAlert(t.rmAuthErrTitle, getPinAttemptMessage(nextStatus, lang), 'error');
+          return;
+        }
+      }
       showAlert(
         t.rmAuthErrTitle,
         err instanceof Error ? trError(err.message) : t.rmAuthErrMsg,
@@ -917,48 +946,69 @@ export const RoomDetailModal: React.FC<Props> = ({
 
   const docI18n = getI18nForLang(docLang);
 
-  const reservationNoticeRows: Array<{ label: string; value: string }> = [
-    { label: docI18n.t.adminColRoomNumber, value: room.number },
-    { label: docI18n.t.rmCustomerNameLabel, value: resCustomerName.trim() || '-' },
-    { label: docI18n.t.rmMobileLabel, value: resPhone.trim() || '-' },
-    { label: docI18n.t.rmFromDateLabel, value: formatDateWithWeekday(resFromDate, docLang) || '-' },
-    { label: docI18n.t.rmToDateLabel, value: formatDateWithWeekday(resToDate, docLang) || '-' },
-    { label: docI18n.t.rmGuestsCountLabel, value: resGuestsCount.trim() || '1' },
-    { label: docI18n.t.rmNightsLabel, value: String(resNights) },
-    {
-      label: docI18n.t.rmNightPriceLabel,
-      value: `${resPriceNum.toLocaleString()} ${docI18n.t.currencyDinar}`,
-    },
-    {
-      label: docI18n.t.adminTotalShort,
-      value: `${resTotal.toLocaleString()} ${docI18n.t.currencyDinar}`,
-    },
-    {
-      label: docI18n.t.rmDepositLabel,
-      value: `${resDepositNum.toLocaleString()} ${docI18n.t.currencyDinar}`,
-    },
-    {
-      label: docI18n.t.rmRemainingLabel,
-      value: `${resRemaining.toLocaleString()} ${docI18n.t.currencyDinar}`,
-    },
-    { label: docI18n.t.rmPaymentMethodLabel, value: docI18n.trPayment(resPaymentMethod) },
-  ];
-
-  const handleSendReservationNotice = async () => {
-    const now = new Date();
-    await captureStructuredReceiptToPngAndShare({
+  const buildReservationInvoicePayload = (targetLang: AppLanguage): PrintPayload => {
+    const buildDynamic = (l: AppLanguage) => {
+      const i = getI18nForLang(l);
+      const now = new Date();
+      return {
+        title: i.t.rmResNoticeTitle,
+        printedAt: `${now.toLocaleDateString(i.dateLocale)} - ${now.toLocaleTimeString(
+          i.dateLocale,
+          { hour: '2-digit', minute: '2-digit' }
+        )}`,
+        rows: [
+          { label: i.t.adminColRoomNumber, value: room.number },
+          { label: i.t.rmCustomerNameLabel, value: resCustomerName.trim() || '-' },
+          { label: i.t.rmMobileLabel, value: resPhone.trim() || '-' },
+          { label: i.t.rmFromDateLabel, value: formatDateWithWeekday(resFromDate, l) || '-' },
+          { label: i.t.rmToDateLabel, value: formatDateWithWeekday(resToDate, l) || '-' },
+          { label: i.t.rmGuestsCountLabel, value: resGuestsCount.trim() || '1' },
+          { label: i.t.rmNightsLabel, value: String(resNights) },
+          {
+            label: i.t.rmNightPriceLabel,
+            value: `${resPriceNum.toLocaleString()} ${i.t.currencyDinar}`,
+          },
+          {
+            label: i.t.adminTotalShort,
+            value: `${resTotal.toLocaleString()} ${i.t.currencyDinar}`,
+          },
+          {
+            label: i.t.rmDepositLabel,
+            value: `${resDepositNum.toLocaleString()} ${i.t.currencyDinar}`,
+          },
+          {
+            label: i.t.rmRemainingLabel,
+            value: `${resRemaining.toLocaleString()} ${i.t.currencyDinar}`,
+          },
+          { label: i.t.rmPaymentMethodLabel, value: i.trPayment(resPaymentMethod) },
+        ],
+      };
+    };
+    const initial = buildDynamic(targetLang);
+    return {
+      kind: 'invoice',
+      lang: targetLang,
       brand,
-      lang: docLang,
-      title: docI18n.t.rmResNoticeTitle,
-      rows: reservationNoticeRows,
-      footerText: `${now.toLocaleDateString(docI18n.dateLocale)} - ${now.toLocaleTimeString(
-        docI18n.dateLocale,
-        { hour: '2-digit', minute: '2-digit' }
-      )}`,
-      showHeaderQrs: true,
-      fileName: `invoice-room-${room.number}.png`,
+      title: initial.title,
+      serial: '',
+      printedAt: initial.printedAt,
+      rows: initial.rows,
+      renderByLang: buildDynamic,
       whatsappPhone: resPhone,
-    });
+      fileName: `invoice-room-${room.number}.png`,
+    };
+  };
+
+  const handleOpenReservationNoticePreview = () => {
+    const payload = buildReservationInvoicePayload(lang);
+    if (onShare) {
+      onShare(payload, {
+        fileName: `invoice-room-${room.number}.png`,
+        whatsappPhone: resPhone,
+      });
+    } else {
+      onPrint(payload);
+    }
   };
 
   // SAVE FIRST -> confirm persistence -> ONLY THEN send invoice
@@ -1013,22 +1063,21 @@ export const RoomDetailModal: React.FC<Props> = ({
     setBaselineKey(currentSnapshotKey);
     onStateUpdated(savedNext);
 
-    let shareFailed = false;
-    if (sendInvoice) {
-      try {
-        await handleSendReservationNotice();
-      } catch {
-        shareFailed = true;
-      }
-    }
-
+    const resInvoicePayload = sendInvoice ? buildReservationInvoicePayload(lang) : null;
     setBusy(false);
     onClose();
-    showAlert(
-      t.rmResConfirmedTitle,
-      shareFailed ? t.rmSavedShareFailedMsg : t.rmResConfirmedMsg,
-      shareFailed ? 'warn' : 'success'
-    );
+    if (resInvoicePayload) {
+      if (onShare) {
+        onShare(resInvoicePayload, {
+          fileName: `invoice-room-${room.number}.png`,
+          whatsappPhone: resPhone,
+        });
+      } else {
+        onPrint(resInvoicePayload);
+      }
+      return;
+    }
+    showAlert(t.rmResConfirmedTitle, t.rmResConfirmedMsg, 'success');
   };
 
   const latePenaltyNum = hasInvalidMoneyChars(checkoutLatePenalty)
@@ -1160,7 +1209,8 @@ export const RoomDetailModal: React.FC<Props> = ({
       }
     } else if (mode === 'print') {
       try {
-        onPrint({
+        const triggerPrint = onDirectPrint || onPrint;
+        triggerPrint({
           kind: 'invoice',
           lang: docLang,
           brand,
@@ -1410,10 +1460,7 @@ export const RoomDetailModal: React.FC<Props> = ({
                 onQuickSaveResEdit={handleQuickSaveResEdit}
                 onConvertToStay={handleConvertResToStay}
                 onStartConfirmReservation={() => startAuthFlow('reservation')}
-                onOpenSendInvoice={() => {
-                  setDocLang(lang);
-                  setShowResSendLangModal(true);
-                }}
+                onOpenSendInvoice={handleOpenReservationNoticePreview}
                 onOpenCancelModal={() => setShowCancelResModal(true)}
               />
             )}
@@ -1444,7 +1491,7 @@ export const RoomDetailModal: React.FC<Props> = ({
         receiptSerial={receiptSerial}
         receiptRows={receiptRows}
         onCloseReceiptModal={() => setShowReceiptModal(false)}
-        onPrint={onPrint}
+        onPrint={onDirectPrint || onPrint}
         showDateConflictModal={showDateConflictModal}
         canTransferGuest={isOccupied && Boolean(onOpenTransferGuest)}
         canTransferReservation={hasSavedReservation && Boolean(onOpenTransferReservation)}
@@ -1489,8 +1536,10 @@ export const RoomDetailModal: React.FC<Props> = ({
           setAuthAction('checkin');
         }}
         authAction={authAction}
-        authUser={authUser}
+        authUser={activeAuthActor}
         authPass={authPass}
+        hideAccountSelect={Boolean(currentUser)}
+        authAttemptStatus={authAttemptStatus}
         onAuthUserChange={setAuthUser}
         onAuthPassChange={setAuthPass}
         onCloseAuthModal={() => {
@@ -1498,16 +1547,6 @@ export const RoomDetailModal: React.FC<Props> = ({
           setPendingExtendPayAmount(0);
         }}
         onSubmitAuth={handleConfirmActor}
-        showResSendLangModal={showResSendLangModal}
-        onCloseResSendLangModal={() => setShowResSendLangModal(false)}
-        onSendExistingReservationNotice={async () => {
-          setShowResSendLangModal(false);
-          try {
-            await handleSendReservationNotice();
-          } catch {
-            showAlert(t.error, t.rmSavedShareFailedMsg, 'warn');
-          }
-        }}
         showAskInvoiceModal={showAskInvoiceModal}
         onCloseAskInvoiceModal={() => {
           setShowAskInvoiceModal(false);

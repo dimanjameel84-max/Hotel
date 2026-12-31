@@ -329,10 +329,12 @@ export const ReservationTabPanel: React.FC<ReservationTabPanelProps> = ({
                 type="button"
                 disabled={busy}
                 onClick={onOpenSendInvoice}
+                aria-label={t.rmSendInvoiceBtn}
+                title={t.rmSendInvoiceBtn}
                 className="px-2 sm:px-3 h-9 rounded-xl border border-[var(--theme-border-accent)] bg-transparent text-[var(--theme-text-main)] text-[10.5px] sm:text-xs font-bold inline-flex items-center gap-1 sm:gap-1.5 whitespace-nowrap shrink-0 cursor-pointer hover:bg-[var(--app-surface-subtle)] transition"
               >
-                <Send className="w-3 h-3 sm:w-3.5 sm:h-3.5 shrink-0 text-emerald-600 dark:text-emerald-400" />
-                <span>{t.rmSendInvoiceBtn}</span>
+                <Send className="w-3.5 h-3.5 shrink-0 text-emerald-600 dark:text-emerald-400" />
+                <span className="hidden sm:inline">{t.rmSendInvoiceBtn}</span>
               </button>
               <button
                 type="button"

@@ -39,9 +39,14 @@ const ATLAS_URLS: Record<GuideAtlasKey, string> = {
 
 type DeviceAtlasMap = Partial<Record<GuideAtlasKey, HTMLImageElement>>;
 
+interface RenderedCropResult {
+  url: string;
+  lensYNorm: number;
+}
+
 const atlasPromiseCache = new Map<GuideAtlasKey, Promise<HTMLImageElement>>();
 const loadedAtlasImages = new Map<GuideAtlasKey, HTMLImageElement>();
-const imageUrlCache = new Map<string, string>();
+const imageUrlCache = new Map<string, RenderedCropResult>();
 let activeGuideMounts = 0;
 let pendingReleaseTimer: number | null = null;
 
@@ -97,8 +102,8 @@ function releaseDeviceCache(device: GuideDevice) {
   const prefix = `${device}:`;
   Array.from(imageUrlCache.keys()).forEach((k) => {
     if (k.startsWith(prefix)) {
-      const url = imageUrlCache.get(k);
-      if (url) revokeIfBlob(url);
+      const entry = imageUrlCache.get(k);
+      if (entry?.url) revokeIfBlob(entry.url);
       imageUrlCache.delete(k);
     }
   });
@@ -111,7 +116,7 @@ function releaseAllGuideMemory() {
     'mobile-atlas-a',
     'mobile-atlas-b',
   ]);
-  imageUrlCache.forEach((url) => revokeIfBlob(url));
+  imageUrlCache.forEach((entry) => revokeIfBlob(entry.url));
   imageUrlCache.clear();
 }
 
@@ -190,16 +195,16 @@ function canvasToWebpUrl(canvas: HTMLCanvasElement, quality: number): Promise<st
 }
 
 /**
- * Renders a generous, natural full-color real UI crop whose text-facing (left) edge
- * blends softly into the white booklet background, with a calm, understated handle-less
- * Optical Lens directly over the target icon.
+ * Renders a compact, calm full-color real UI crop whose edges blend softly into the
+ * white booklet page, with a small, tight handle-less Optical Lens focused exclusively
+ * over the target icon or control.
  */
 async function renderBlendedOpticalCropAsync(
   atlas: HTMLImageElement,
   crop: GuideCropRect,
   device: GuideDevice,
   id: string
-): Promise<string> {
+): Promise<RenderedCropResult> {
   const key = `${device}:${id}`;
   const cached = imageUrlCache.get(key);
   if (cached) return cached;
@@ -208,8 +213,9 @@ async function renderBlendedOpticalCropAsync(
     2,
     Math.max(1.5, typeof window !== 'undefined' ? window.devicePixelRatio || 1.5 : 1.5)
   );
-  const outW = Math.round((device === 'mobile' ? 172 : 300) * dpr);
-  const outH = Math.round((device === 'mobile' ? 118 : 142) * dpr);
+  // Preserve natural crop ratios (mobile ~1.456:1, desktop ~2.11:1) at calm compact booklet sizes
+  const outW = Math.round((device === 'mobile' ? 134 : 216) * dpr);
+  const outH = Math.round((device === 'mobile' ? 92 : 102) * dpr);
 
   const canvas = document.createElement('canvas');
   canvas.width = outW;
@@ -218,71 +224,98 @@ async function renderBlendedOpticalCropAsync(
   if (!ctx) {
     canvas.width = 0;
     canvas.height = 0;
-    return '';
+    return { url: '', lensYNorm: crop.ty };
   }
 
   ctx.imageSmoothingEnabled = true;
   ctx.imageSmoothingQuality = 'high';
 
-  // Use the FULL generous crop area so surrounding UI context is unmistakable
-  const srcAspect = crop.w / crop.h;
+  // Scale source coordinates proportionally to actual atlas resolution (base width 3960px)
+  const atlasScale = atlas.naturalWidth > 0 ? atlas.naturalWidth / 3960 : 1;
+  const cx = crop.x * atlasScale;
+  const cy = crop.y * atlasScale;
+  const cw = crop.w * atlasScale;
+  const ch = crop.h * atlasScale;
+
+  // Preserve full crop framing so surrounding UI context stays clear and accurate
+  const srcAspect = cw / ch;
   const dstAspect = outW / outH;
-  let sx = crop.x;
-  let sy = crop.y;
-  let sw = crop.w;
-  let sh = crop.h;
+  let sx = cx;
+  let sy = cy;
+  let sw = cw;
+  let sh = ch;
   if (srcAspect > dstAspect) {
-    sw = crop.h * dstAspect;
-    sx = crop.x + (crop.w - sw) * crop.tx;
-    sx = Math.max(crop.x, Math.min(crop.x + crop.w - sw, sx));
+    sw = ch * dstAspect;
+    sx = cx + (cw - sw) * crop.tx;
+    sx = Math.max(cx, Math.min(cx + cw - sw, sx));
   } else if (srcAspect < dstAspect) {
-    sh = crop.w / dstAspect;
-    sy = crop.y + (crop.h - sh) * crop.ty;
-    sy = Math.max(crop.y, Math.min(crop.y + crop.h - sh, sy));
+    sh = cw / dstAspect;
+    sy = cy + (ch - sh) * crop.ty;
+    sy = Math.max(cy, Math.min(cy + ch - sh, sy));
   }
 
-  const srcCx = crop.x + crop.tx * crop.w;
-  const srcCy = crop.y + crop.ty * crop.h;
+  const srcCx = cx + crop.tx * cw;
+  const srcCy = cy + crop.ty * ch;
   const targetX = ((srcCx - sx) / sw) * outW;
   const targetY = ((srcCy - sy) / sh) * outH;
   const baseScale = Math.min(outW / sw, outH / sh);
-  const iconRenderedPx = (crop.ir ?? 0.08) * Math.min(crop.w, crop.h) * baseScale;
+  const iconRenderedPx = (crop.ir ?? 0.08) * Math.min(cw, ch) * baseScale;
 
-  // 1. Base layer: crisp, FULL NATURAL COLOR real UI (no desaturation, no white wash)
+  // 1. Base layer: crisp, natural-color real UI screenshot
   ctx.fillStyle = '#ffffff';
   ctx.fillRect(0, 0, outW, outH);
   ctx.drawImage(atlas, sx, sy, sw, sh, 0, 0, outW, outH);
 
-  // 2. Smooth blend into pure white ONLY along the text-facing (left) edge
-  const fadeW = outW * 0.22;
-  const textEdgeFade = ctx.createLinearGradient(0, 0, fadeW, 0);
-  textEdgeFade.addColorStop(0, 'rgba(255, 255, 255, 1)');
-  textEdgeFade.addColorStop(0.32, 'rgba(255, 255, 255, 0.72)');
-  textEdgeFade.addColorStop(0.68, 'rgba(255, 255, 255, 0.22)');
-  textEdgeFade.addColorStop(1, 'rgba(255, 255, 255, 0)');
-  ctx.fillStyle = textEdgeFade;
-  ctx.fillRect(0, 0, fadeW, outH);
-
-  // 3. Calm, understated Optical Lens placed directly on the same image over the icon
-  const minR = (device === 'mobile' ? 23 : 27) * dpr;
-  const maxR = (device === 'mobile' ? 32 : 38) * dpr;
+  // 2. Small, tight, calm handle-less Optical Lens geometry (computed before edge fade so left-side icons stay crisp)
+  const minR = (device === 'mobile' ? 14 : 17) * dpr;
+  const maxR = (device === 'mobile' ? 20 : 24) * dpr;
   const radius = Math.round(
     crop.hasIcon === false
-      ? (device === 'mobile' ? 26 : 30) * dpr
-      : Math.max(minR, Math.min(maxR, iconRenderedPx * 1.48))
+      ? (device === 'mobile' ? 17 : 20) * dpr
+      : Math.max(minR, Math.min(maxR, iconRenderedPx * 1.15))
   );
 
-  const edgePad = Math.max(6 * dpr, radius * 0.16);
+  const edgePad = Math.max(4 * dpr, radius * 0.14);
   const lensX = Math.max(radius + edgePad, Math.min(outW - radius - edgePad, targetX));
   const lensY = Math.max(radius + edgePad, Math.min(outH - radius - edgePad, targetY));
 
-  // Very gentle floating shadow (calm, not harsh)
+  // 3. Soft edge integration into pure white booklet background (never washes over left-edge icons)
+  const maxLeftFade = Math.max(6 * dpr, Math.min(outW * 0.14, lensX - radius * 0.92));
+  if (maxLeftFade > 4 * dpr) {
+    const textEdgeFade = ctx.createLinearGradient(0, 0, maxLeftFade, 0);
+    textEdgeFade.addColorStop(0, 'rgba(255, 255, 255, 0.96)');
+    textEdgeFade.addColorStop(0.45, 'rgba(255, 255, 255, 0.42)');
+    textEdgeFade.addColorStop(1, 'rgba(255, 255, 255, 0)');
+    ctx.fillStyle = textEdgeFade;
+    ctx.fillRect(0, 0, maxLeftFade, outH);
+  }
+  const fadeV = Math.round(outH * 0.06);
+  const topFade = ctx.createLinearGradient(0, 0, 0, fadeV);
+  topFade.addColorStop(0, 'rgba(255, 255, 255, 0.72)');
+  topFade.addColorStop(1, 'rgba(255, 255, 255, 0)');
+  ctx.fillStyle = topFade;
+  ctx.fillRect(0, 0, outW, fadeV);
+
+  const botFade = ctx.createLinearGradient(0, outH - fadeV, 0, outH);
+  botFade.addColorStop(0, 'rgba(255, 255, 255, 0)');
+  botFade.addColorStop(1, 'rgba(255, 255, 255, 0.72)');
+  ctx.fillStyle = botFade;
+  ctx.fillRect(0, outH - fadeV, outW, fadeV);
+
+  const fadeR = Math.round(outW * 0.035);
+  const rightFade = ctx.createLinearGradient(outW - fadeR, 0, outW, 0);
+  rightFade.addColorStop(0, 'rgba(255, 255, 255, 0)');
+  rightFade.addColorStop(1, 'rgba(255, 255, 255, 0.6)');
+  ctx.fillStyle = rightFade;
+  ctx.fillRect(outW - fadeR, 0, fadeR, outH);
+
+  // Subtle floating lift shadow under the lens (calm and understated)
   ctx.save();
   ctx.beginPath();
   ctx.arc(lensX, lensY, radius, 0, Math.PI * 2);
-  ctx.shadowColor = 'rgba(15, 23, 42, 0.14)';
-  ctx.shadowBlur = 9 * dpr;
-  ctx.shadowOffsetY = 2 * dpr;
+  ctx.shadowColor = 'rgba(15, 23, 42, 0.11)';
+  ctx.shadowBlur = 5 * dpr;
+  ctx.shadowOffsetY = 1 * dpr;
   ctx.fillStyle = '#ffffff';
   ctx.fill();
   ctx.restore();
@@ -291,29 +324,28 @@ async function renderBlendedOpticalCropAsync(
   const isFilterArrow = id === 'companyFilter' || id === 'roomTypeFilter';
   const isRoomCard = id === 'roomCard';
   const zoom = isRoomCard
-    ? 1.22
+    ? 1.18
     : isSwitch
-      ? 1.26
+      ? 1.24
       : isFilterArrow
-        ? 1.42
+        ? 1.36
         : crop.hasIcon === false
-          ? 1.34
-          : 1.58;
+          ? 1.28
+          : 1.44;
   const srcHalfW = radius / baseScale / zoom;
   const srcHalfH = radius / baseScale / zoom;
-  const zSw = Math.min(crop.w, srcHalfW * 2);
-  const zSh = Math.min(crop.h, srcHalfH * 2);
-  const zSx = Math.max(crop.x, Math.min(crop.x + crop.w - zSw, srcCx - zSw / 2));
-  const zSy = Math.max(crop.y, Math.min(crop.y + crop.h - zSh, srcCy - zSh / 2));
+  const zSw = Math.min(cw, srcHalfW * 2);
+  const zSh = Math.min(ch, srcHalfH * 2);
+  const zSx = Math.max(cx, Math.min(cx + cw - zSw, srcCx - zSw / 2));
+  const zSy = Math.max(cy, Math.min(cy + ch - zSh, srcCy - zSh / 2));
 
   ctx.save();
   ctx.beginPath();
   ctx.arc(lensX, lensY, radius - 0.5 * dpr, 0, Math.PI * 2);
   ctx.clip();
 
-  // Slightly softened color tone inside the lens so it feels calm and easy on the eyes
   if ('filter' in ctx) {
-    ctx.filter = 'saturate(0.84) contrast(0.95)';
+    ctx.filter = 'saturate(0.9) contrast(0.97)';
   }
   ctx.drawImage(
     atlas,
@@ -330,37 +362,37 @@ async function renderBlendedOpticalCropAsync(
     ctx.filter = 'none';
   }
 
-  // Whisper-soft frosted inner rim shading
+  // Whisper-soft inner glass shading
   const domeShade = ctx.createRadialGradient(
     lensX - radius * 0.2,
     lensY - radius * 0.22,
-    radius * 0.45,
+    radius * 0.5,
     lensX,
     lensY,
     radius
   );
   domeShade.addColorStop(0, 'rgba(255, 255, 255, 0)');
-  domeShade.addColorStop(0.76, 'rgba(255, 255, 255, 0)');
-  domeShade.addColorStop(1, 'rgba(100, 116, 139, 0.10)');
+  domeShade.addColorStop(0.78, 'rgba(255, 255, 255, 0)');
+  domeShade.addColorStop(1, 'rgba(100, 116, 139, 0.09)');
   ctx.fillStyle = domeShade;
   ctx.fillRect(lensX - radius, lensY - radius, radius * 2, radius * 2);
 
-  // Delicate subtle glass sheen crescent
+  // Subtle top sheen
   ctx.beginPath();
   ctx.ellipse(
-    lensX - radius * 0.12,
-    lensY - radius * 0.52,
-    radius * 0.56,
-    radius * 0.24,
-    -0.22,
+    lensX - radius * 0.1,
+    lensY - radius * 0.54,
+    radius * 0.5,
+    radius * 0.2,
+    -0.2,
     0,
     Math.PI * 2
   );
-  ctx.fillStyle = 'rgba(255, 255, 255, 0.24)';
+  ctx.fillStyle = 'rgba(255, 255, 255, 0.22)';
   ctx.fill();
   ctx.restore();
 
-  // Calm frosted-neutral hairline optical rim (no loud blue, no thick bezel, no handle)
+  // Delicate hairline optical rim (no handle, no bright borders)
   ctx.save();
   const rimGrad = ctx.createLinearGradient(
     lensX - radius,
@@ -368,26 +400,28 @@ async function renderBlendedOpticalCropAsync(
     lensX + radius,
     lensY + radius
   );
-  rimGrad.addColorStop(0, 'rgba(255, 255, 255, 0.88)');
-  rimGrad.addColorStop(0.5, 'rgba(148, 163, 184, 0.48)');
-  rimGrad.addColorStop(1, 'rgba(100, 116, 139, 0.36)');
+  rimGrad.addColorStop(0, 'rgba(255, 255, 255, 0.9)');
+  rimGrad.addColorStop(0.5, 'rgba(148, 163, 184, 0.42)');
+  rimGrad.addColorStop(1, 'rgba(100, 116, 139, 0.30)');
   ctx.beginPath();
   ctx.arc(lensX, lensY, radius, 0, Math.PI * 2);
   ctx.strokeStyle = rimGrad;
-  ctx.lineWidth = Math.max(1.25, 1.5 * dpr);
+  ctx.lineWidth = Math.max(1, 1.1 * dpr);
   ctx.stroke();
   ctx.restore();
 
   const url = await canvasToWebpUrl(canvas, 0.9);
+  const lensYNorm = Math.max(0.12, Math.min(0.88, lensY / outH));
   const existing = imageUrlCache.get(key);
   if (existing) {
     revokeIfBlob(url);
     return existing;
   }
+  const result: RenderedCropResult = { url, lensYNorm };
   if (url) {
-    imageUrlCache.set(key, url);
+    imageUrlCache.set(key, result);
   }
-  return url;
+  return result;
 }
 
 interface GuideCropItemProps {
@@ -396,6 +430,7 @@ interface GuideCropItemProps {
   device: GuideDevice;
   id: string;
   alt: string;
+  onLensReady?: (id: string, lensYNorm: number) => void;
 }
 
 const GuideCropItem: React.FC<GuideCropItemProps> = ({
@@ -404,6 +439,7 @@ const GuideCropItem: React.FC<GuideCropItemProps> = ({
   device,
   id,
   alt,
+  onLensReady,
 }) => {
   const wrapRef = useRef<HTMLDivElement | null>(null);
   const atlas = crop && atlases ? atlases[crop.atlas] || null : null;
@@ -414,7 +450,7 @@ const GuideCropItem: React.FC<GuideCropItemProps> = ({
       typeof window === 'undefined' ||
       typeof IntersectionObserver === 'undefined'
   );
-  const [src, setSrc] = useState<string>(() => imageUrlCache.get(cacheKey) || '');
+  const [src, setSrc] = useState<string>(() => imageUrlCache.get(cacheKey)?.url || '');
 
   useEffect(() => {
     if (shouldRender) return;
@@ -439,7 +475,8 @@ const GuideCropItem: React.FC<GuideCropItemProps> = ({
   useEffect(() => {
     const cached = imageUrlCache.get(cacheKey);
     if (cached) {
-      setSrc(cached);
+      setSrc(cached.url);
+      onLensReady?.(id, cached.lensYNorm);
       return;
     }
     if (!shouldRender || !atlas || !crop) {
@@ -450,8 +487,11 @@ const GuideCropItem: React.FC<GuideCropItemProps> = ({
     const rafId = window.requestAnimationFrame(() => {
       if (cancelled) return;
       renderBlendedOpticalCropAsync(atlas, crop, device, id)
-        .then((url) => {
-          if (!cancelled) setSrc(url);
+        .then((res) => {
+          if (!cancelled) {
+            setSrc(res.url);
+            if (res.url) onLensReady?.(id, res.lensYNorm);
+          }
         })
         .catch(() => {
           if (!cancelled) setSrc('');
@@ -461,21 +501,68 @@ const GuideCropItem: React.FC<GuideCropItemProps> = ({
       cancelled = true;
       window.cancelAnimationFrame(rafId);
     };
-  }, [shouldRender, atlas, crop, device, id, cacheKey]);
+  }, [shouldRender, atlas, crop, device, id, cacheKey, onLensReady]);
 
   return (
     <div
       ref={wrapRef}
-      className="shrink-0 w-[172px] h-[118px] sm:w-[300px] sm:h-[142px] rounded-r-lg bg-white overflow-hidden"
+      className="shrink-0 w-[104px] h-[68px] sm:w-[156px] sm:h-[74px] bg-white overflow-hidden flex items-center justify-center"
     >
       {src ? (
         <img
           src={src}
           alt={alt}
           decoding="async"
-          className="w-full h-full object-cover block"
+          className="w-full h-full object-contain block"
         />
       ) : null}
+    </div>
+  );
+};
+
+interface DiagonalConnectorProps {
+  id: string;
+  lensYNorm: number;
+}
+
+/**
+ * Hairline diagonal connector flowing from the lower corner of the left text block
+ * upward toward the opposite upper corner facing the target icon/lens.
+ * Renders cleanly between text and screenshot in both RTL and LTR.
+ */
+const DiagonalConnector: React.FC<DiagonalConnectorProps> = ({ id, lensYNorm }) => {
+  const gradId = `rtm-conn-${id}`;
+  // Subtle upward angle biased softly by target vertical position (always bottom-left -> upper-right)
+  const yEnd = Math.round(14 + Math.min(1, Math.max(0, lensYNorm)) * 16);
+  return (
+    <div
+      aria-hidden="true"
+      className="shrink-0 w-5 sm:w-9 self-stretch pointer-events-none select-none flex items-center"
+    >
+      <svg
+        viewBox="0 0 40 100"
+        preserveAspectRatio="none"
+        className="w-full h-full block overflow-visible"
+      >
+        <defs>
+          <linearGradient id={gradId} x1="0" y1="84" x2="40" y2={yEnd} gradientUnits="userSpaceOnUse">
+            <stop offset="0%" stopColor="rgba(100, 116, 139, 0.08)" />
+            <stop offset="30%" stopColor="rgba(100, 116, 139, 0.30)" />
+            <stop offset="76%" stopColor="rgba(100, 116, 139, 0.24)" />
+            <stop offset="100%" stopColor="rgba(100, 116, 139, 0.06)" />
+          </linearGradient>
+        </defs>
+        <line
+          x1="1"
+          y1="82"
+          x2="39"
+          y2={yEnd}
+          stroke={`url(#${gradId})`}
+          strokeWidth="0.9"
+          strokeLinecap="round"
+          vectorEffect="non-scaling-stroke"
+        />
+      </svg>
     </div>
   );
 };
@@ -494,6 +581,11 @@ export const HotelSetupShowcase: React.FC<HotelSetupShowcaseProps> = ({
     typeof window !== 'undefined' && window.innerWidth < 768 ? 'mobile' : 'desktop'
   );
   const [atlases, setAtlases] = useState<DeviceAtlasMap | null>(null);
+  const [lensYMap, setLensYMap] = useState<Record<string, number>>({});
+
+  const handleLensReady = React.useCallback((id: string, lensYNorm: number) => {
+    setLensYMap((prev) => (prev[id] === lensYNorm ? prev : { ...prev, [id]: lensYNorm }));
+  }, []);
 
   const handleSelectLang = (next: GuideLang) => {
     setGuideLang(next);
@@ -529,6 +621,7 @@ export const HotelSetupShowcase: React.FC<HotelSetupShowcaseProps> = ({
   useEffect(() => {
     let active = true;
     setAtlases(null);
+    setLensYMap({});
     setLoadError(false);
     loadDeviceAtlases(device)
       .then((map) => {
@@ -623,30 +716,35 @@ export const HotelSetupShowcase: React.FC<HotelSetupShowcaseProps> = ({
               {items.map((item) => {
                 const text = locale.items[item.id];
                 const desc = (device === 'mobile' && text.mobileDesc) || text.desc;
+                const crop = cropsMap[item.id];
+                const lensYNorm = lensYMap[item.id] ?? crop?.ty ?? 0.5;
                 return (
                   <article
                     key={item.id}
-                    className={`py-3 flex items-center gap-3 sm:gap-5 ${
+                    className={`py-2.5 sm:py-3 flex items-center ${
                       locale.dir === 'ltr' ? 'flex-row-reverse' : 'flex-row'
                     }`}
                   >
                     <GuideCropItem
                       atlases={atlases}
-                      crop={cropsMap[item.id]}
+                      crop={crop}
                       device={device}
                       id={item.id}
                       alt={text.title}
+                      onLensReady={handleLensReady}
                     />
+
+                    <DiagonalConnector id={`${device}-${item.id}`} lensYNorm={lensYNorm} />
 
                     <div
                       className={`flex-1 min-w-0 space-y-1 ${
                         locale.dir === 'ltr' ? 'text-left' : 'text-right'
                       }`}
                     >
-                      <h2 className="text-sm sm:text-[15px] font-bold text-slate-900 leading-snug mb-0">
+                      <h2 className="text-[13px] sm:text-sm font-bold text-slate-900 leading-snug mb-0">
                         {text.title}
                       </h2>
-                      <p className="text-xs sm:text-[13px] text-slate-600 leading-relaxed mb-0">
+                      <p className="text-[11.5px] sm:text-[12.5px] text-slate-600 leading-relaxed mb-0">
                         {desc}
                       </p>
                     </div>

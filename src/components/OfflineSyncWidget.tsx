@@ -126,12 +126,12 @@ export const OfflineSyncWidget: React.FC = () => {
         onClick={() => setOpen(true)}
         aria-label={tooltip}
         title={tooltip}
-        className={`relative btn border rounded-xl w-[32px] h-[32px] min-h-[32px] sm:w-[38px] sm:h-[38px] sm:min-h-[38px] p-0 shrink-0 inline-flex items-center justify-center transition cursor-pointer ${statusMeta.btn}`}
+        className={`rtm-hdr-btn relative btn border rounded-xl w-[32px] h-[32px] min-h-[32px] sm:w-[38px] sm:h-[38px] sm:min-h-[38px] p-0 shrink-0 inline-flex items-center justify-center transition cursor-pointer ${statusMeta.btn}`}
       >
         {statusMeta.icon}
         {totalAttention > 0 && (
           <span
-            className={`absolute -top-1.5 -end-1.5 inline-flex items-center justify-center min-w-[16px] h-[16px] px-1 rounded-full text-[9px] font-extrabold leading-none shadow ${statusMeta.badge}`}
+            className={`rtm-hdr-count-badge absolute -top-1.5 -end-1.5 inline-flex items-center justify-center min-w-[16px] h-[16px] px-1 rounded-full text-[9px] font-extrabold leading-none shadow ${statusMeta.badge}`}
           >
             {totalAttention > 9 ? '9+' : totalAttention}
           </span>

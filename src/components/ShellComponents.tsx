@@ -51,6 +51,7 @@ export const HotelLogo: React.FC<{
       src={imgSrc}
       alt={alt}
       referrerPolicy="no-referrer"
+      decoding="async"
       onError={() => {
         if (imgSrc !== PROGRAM_ICON_URL) {
           setImgSrc(PROGRAM_ICON_URL);
@@ -75,6 +76,7 @@ export const ProgramIconImg: React.FC<{
       src={src}
       alt="RTM"
       referrerPolicy="no-referrer"
+      decoding="async"
       onError={() => {
         if ((src as string) !== '/pwa-192x192.png') setSrc('/pwa-192x192.png');
       }}
@@ -118,6 +120,7 @@ export const HotelIconImg: React.FC<{
       src={src}
       alt={alt || brand?.hotelName || 'RTM'}
       referrerPolicy="no-referrer"
+      decoding="async"
       onError={() => {
         setSrc((prev) => {
           const current: string = prev;
@@ -216,7 +219,7 @@ export const LanguageSwitcherButton: React.FC = () => {
       <button
         type="button"
         onClick={() => setOpen(true)}
-        className="btn bg-white/15 hover:bg-white/25 border border-white/25 rounded-xl text-white w-[32px] h-[32px] min-h-[32px] sm:w-[38px] sm:h-[38px] sm:min-h-[38px] p-0 shrink-0 inline-flex items-center justify-center transition cursor-pointer"
+        className="rtm-hdr-btn btn bg-white/15 hover:bg-white/25 border border-white/25 rounded-xl text-white w-[32px] h-[32px] min-h-[32px] sm:w-[38px] sm:h-[38px] sm:min-h-[38px] p-0 shrink-0 inline-flex items-center justify-center transition cursor-pointer"
         aria-label={t.languageModalTitle}
         title={t.languageModalTitle}
       >
@@ -375,7 +378,7 @@ export const ThemeSwitcherButton: React.FC<{
           onClick={() => setOpen(true)}
           title={t.themeLabel}
           aria-label={t.themeAriaLabel}
-          className="btn bg-white/15 hover:bg-white/25 border border-white/25 rounded-xl text-white w-[32px] h-[32px] min-h-[32px] sm:w-[38px] sm:h-[38px] sm:min-h-[38px] p-0 shrink-0 inline-flex items-center justify-center transition cursor-pointer"
+          className="rtm-hdr-btn btn bg-white/15 hover:bg-white/25 border border-white/25 rounded-xl text-white w-[32px] h-[32px] min-h-[32px] sm:w-[38px] sm:h-[38px] sm:min-h-[38px] p-0 shrink-0 inline-flex items-center justify-center transition cursor-pointer"
         >
           <Palette className="w-3.5 h-3.5 sm:w-4 sm:h-4" />
         </button>

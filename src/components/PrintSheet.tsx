@@ -1,11 +1,15 @@
-import React, { useMemo } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { FileOutput, Printer, Share2, X } from 'lucide-react';
 import { type AppLanguage, getI18nForLang, useI18n } from '../lib/i18n';
 import {
+  captureElementToPngAndShare,
+  captureStructuredReceiptToPngAndShare,
   collectHotelUniquePhones,
   formatDateWithWeekday,
   generateQrPngDataUrl,
   getEffectiveLogoSrc,
   isSafeHttpUrl,
+  type TableReportPngOptions,
 } from '../lib/utils';
 import type {
   CheckoutReportEmployeeRow,
@@ -23,7 +27,7 @@ import {
   ProfitBridgeChart,
   VerticalColumnChart,
 } from './FinancialCharts';
-import { HotelLogo, ProgramIconImg } from './ShellComponents';
+import { DocumentLangSelector, HotelLogo, ProgramIconImg } from './ShellComponents';
 
 export const UnifiedPrintHeader: React.FC<{
   brand: HotelBrandInfo;
@@ -190,6 +194,12 @@ export const UnifiedPrintHeader: React.FC<{
   );
 };
 
+export interface DynamicReceiptContent {
+  title?: string;
+  printedAt: string;
+  rows: Array<{ label: string; value: string }>;
+}
+
 export type PrintPayload =
   | {
       kind: 'invoice';
@@ -199,6 +209,9 @@ export type PrintPayload =
       serial: string;
       printedAt: string;
       rows: Array<{ label: string; value: string }>;
+      renderByLang?: (lang: AppLanguage) => DynamicReceiptContent;
+      whatsappPhone?: string;
+      fileName?: string;
     }
   | {
       kind: 'payment_receipt';
@@ -208,12 +221,18 @@ export type PrintPayload =
       serial: string;
       printedAt: string;
       rows: Array<{ label: string; value: string }>;
+      renderByLang?: (lang: AppLanguage) => DynamicReceiptContent;
+      whatsappPhone?: string;
+      fileName?: string;
     }
   | {
       kind: 'hotel_map';
       lang?: AppLanguage;
       brand: HotelBrandInfo;
       dateStr: string;
+      dateMs?: number;
+      whatsappPhone?: string;
+      fileName?: string;
       stats: {
         total: number;
         available: number;
@@ -237,6 +256,10 @@ export type PrintPayload =
       brand: HotelBrandInfo;
       groupName: string;
       dateStr: string;
+      dateMs?: number;
+      nightsArr?: number[];
+      whatsappPhone?: string;
+      fileName?: string;
       rooms: Array<{
         number: string;
         type: string;
@@ -259,6 +282,8 @@ export type PrintPayload =
       brand: HotelBrandInfo;
       fromDate: string;
       toDate: string;
+      whatsappPhone?: string;
+      fileName?: string;
       rooms: Array<{ room: string; count: number; totalAmount: number }>;
       grandTotalCount: number;
       grandTotalAmount: number;
@@ -272,6 +297,8 @@ export type PrintPayload =
       brand: HotelBrandInfo;
       fromDate: string;
       toDate: string;
+      whatsappPhone?: string;
+      fileName?: string;
       employees: CheckoutReportEmployeeRow[];
       grandTotalCount: number;
       grandTotalAmount: number;
@@ -282,6 +309,8 @@ export type PrintPayload =
       brand: HotelBrandInfo;
       fromDate: string;
       toDate: string;
+      whatsappPhone?: string;
+      fileName?: string;
       grossRevenue: number;
       activeAdvanceTotal: number;
       totalExpenses: number;
@@ -301,6 +330,11 @@ export type PrintPayload =
       lang?: AppLanguage;
       brand: HotelBrandInfo;
       periodLabel: string;
+      periodKind?: 'month' | 'all' | 'range';
+      fromDate?: string;
+      toDate?: string;
+      whatsappPhone?: string;
+      fileName?: string;
       totalExpenses: number;
       expensesCount: number;
       categoriesCount: number;
@@ -311,6 +345,8 @@ export type PrintPayload =
       kind: 'hr_report';
       lang?: AppLanguage;
       brand: HotelBrandInfo;
+      whatsappPhone?: string;
+      fileName?: string;
       employees: EmployeePublic[];
       hrEntries: HrEntry[];
       totalSalaries: number;
@@ -321,6 +357,8 @@ export type PrintPayload =
       kind: 'voucher_receipt';
       lang?: AppLanguage;
       brand: HotelBrandInfo;
+      whatsappPhone?: string;
+      fileName?: string;
       voucher: VoucherRecord;
     }
   | {
@@ -328,19 +366,412 @@ export type PrintPayload =
       lang?: AppLanguage;
       brand: HotelBrandInfo;
       periodLabel: string;
+      periodKind?: 'month' | 'all';
+      whatsappPhone?: string;
+      fileName?: string;
       totalAmount: number;
       vouchers: VoucherRecord[];
     };
 
-export const PrintSheet: React.FC<{ payload: PrintPayload | null }> = ({ payload }) => {
-  const { lang: appLang } = useI18n();
-  if (!payload) return null;
+export interface PrintPreviewRequest {
+  payload: PrintPayload;
+  defaultAction: 'print' | 'share' | 'export';
+  whatsappPhone?: string;
+  fileName?: string;
+  onShareError?: () => void;
+}
 
+export function resolvePrintPayloadForLang(payload: PrintPayload, targetLang: AppLanguage): PrintPayload {
+  const targetI18n = getI18nForLang(targetLang);
+
+  if (payload.kind === 'invoice') {
+    const dyn = payload.renderByLang ? payload.renderByLang(targetLang) : null;
+    return {
+      ...payload,
+      lang: targetLang,
+      title: dyn?.title ?? payload.title,
+      printedAt: dyn?.printedAt ?? payload.printedAt,
+      rows: dyn?.rows ?? payload.rows,
+    };
+  }
+
+  if (payload.kind === 'payment_receipt') {
+    const dyn = payload.renderByLang ? payload.renderByLang(targetLang) : null;
+    return {
+      ...payload,
+      lang: targetLang,
+      title: dyn?.title ?? payload.title,
+      printedAt: dyn?.printedAt ?? payload.printedAt,
+      rows: dyn?.rows ?? payload.rows,
+    };
+  }
+
+  if (payload.kind === 'hotel_map') {
+    return {
+      ...payload,
+      lang: targetLang,
+      dateStr: payload.dateMs
+        ? new Date(payload.dateMs).toLocaleDateString(targetI18n.dateLocale)
+        : payload.dateStr,
+    };
+  }
+
+  if (payload.kind === 'group_report') {
+    let durationLabel = payload.durationLabel;
+    if (payload.nightsArr && payload.nightsArr.length > 0) {
+      const uniq = Array.from(new Set(payload.nightsArr));
+      durationLabel =
+        uniq.length === 1
+          ? `${uniq[0]} ${targetI18n.t.daysSuffix}`
+          : targetI18n.tf('variedDuration', { list: payload.nightsArr.join(' / ') });
+    }
+    return {
+      ...payload,
+      lang: targetLang,
+      dateStr: payload.dateMs
+        ? new Date(payload.dateMs).toLocaleDateString(targetI18n.dateLocale)
+        : payload.dateStr,
+      durationLabel,
+    };
+  }
+
+  if (payload.kind === 'expenses_report') {
+    let periodLabel = payload.periodLabel;
+    if (payload.periodKind === 'all') {
+      periodLabel = targetI18n.t.expPeriodAll;
+    } else if (payload.periodKind === 'month') {
+      periodLabel = targetI18n.t.expPeriodThisMonth;
+    } else if (payload.periodKind === 'range') {
+      periodLabel = targetI18n.tf('printPeriodLine', {
+        from: payload.fromDate || '—',
+        to: payload.toDate || '—',
+      });
+    }
+    return { ...payload, lang: targetLang, periodLabel };
+  }
+
+  if (payload.kind === 'vouchers_archive_report') {
+    let periodLabel = payload.periodLabel;
+    if (payload.periodKind === 'all') {
+      periodLabel = targetI18n.t.expPeriodAll;
+    } else if (payload.periodKind === 'month') {
+      periodLabel = targetI18n.t.expPeriodThisMonth;
+    }
+    return { ...payload, lang: targetLang, periodLabel };
+  }
+
+  return { ...payload, lang: targetLang };
+}
+
+function buildFallbackTableForPayload(
+  payload: PrintPayload,
+  activeLang: AppLanguage
+): TableReportPngOptions | undefined {
+  const docI18n = getI18nForLang(activeLang);
+
+  if (payload.kind === 'checkout_report') {
+    return {
+      brand: payload.brand,
+      lang: activeLang,
+      logoOnly: true,
+      title: docI18n.t.printCheckoutHeader,
+      subtitle: docI18n.tf('printPeriodLine', {
+        from: payload.fromDate,
+        to: payload.toDate,
+      }),
+      headers: [
+        docI18n.t.adminColRoomShort,
+        docI18n.t.adminColOccShort,
+        docI18n.t.adminColAmtShort,
+      ],
+      rows: payload.rooms.map((row) => [
+        row.room,
+        String(row.count),
+        `${row.totalAmount.toLocaleString()} ${docI18n.t.currencyDinar}`,
+      ]),
+      footerRow: [
+        docI18n.t.adminTotalShort,
+        String(payload.grandTotalCount),
+        `${payload.grandTotalAmount.toLocaleString()} ${docI18n.t.currencyDinar}`,
+      ],
+    };
+  }
+
+  if (payload.kind === 'employee_profits_report') {
+    const empList = payload.employees;
+    const totalCash = empList.reduce(
+      (sum, emp) => sum + Number(emp.byPayment?.['نقدي'] || 0),
+      0
+    );
+    const totalOther = Math.max(0, payload.grandTotalAmount - totalCash);
+    return {
+      brand: payload.brand,
+      lang: activeLang,
+      logoOnly: true,
+      title: docI18n.t.printEmpProfitsHeader,
+      subtitle: docI18n.tf('printPeriodLine', {
+        from: payload.fromDate,
+        to: payload.toDate,
+      }),
+      summaryBoxes: [
+        { label: docI18n.t.adminActiveStaffKpi, value: String(empList.length) },
+        { label: docI18n.t.adminTotalOpsKpi, value: String(payload.grandTotalCount) },
+        {
+          label: docI18n.t.adminTotalProfitsKpi,
+          value: `${payload.grandTotalAmount.toLocaleString()} ${docI18n.t.currencyIqd}`,
+        },
+      ],
+      headers: [
+        '#',
+        docI18n.t.printColEmpName,
+        docI18n.t.printColEmpOps,
+        docI18n.trPayment('نقدي'),
+        docI18n.t.printColEmpOtherPay,
+        docI18n.t.acctEmpSalaryCol,
+        docI18n.t.acctEmpAdvancesCol,
+        docI18n.t.acctEmpLeavesCol,
+        docI18n.t.printColEmpEarned,
+      ],
+      rows: empList.map((emp, idx) => {
+        const cashVal = Number(emp.byPayment?.['نقدي'] || 0);
+        const otherVal = Math.max(0, emp.totalAmount - cashVal);
+        return [
+          String(idx + 1),
+          emp.name,
+          String(emp.count),
+          `${cashVal.toLocaleString()} ${docI18n.t.currencyIqd}`,
+          `${otherVal.toLocaleString()} ${docI18n.t.currencyIqd}`,
+          `${Number(emp.salary || 0).toLocaleString()} ${docI18n.t.currencyIqd}`,
+          `${Number(emp.advancesTotal || 0).toLocaleString()} ${docI18n.t.currencyIqd}`,
+          String(Number(emp.leaveDaysTotal || 0)),
+          `${emp.totalAmount.toLocaleString()} ${docI18n.t.currencyDinar}`,
+        ];
+      }),
+      footerRow: [
+        docI18n.t.printGrandTotalLabel,
+        String(empList.length),
+        String(payload.grandTotalCount),
+        `${totalCash.toLocaleString()} ${docI18n.t.currencyIqd}`,
+        `${totalOther.toLocaleString()} ${docI18n.t.currencyIqd}`,
+        `${empList.reduce((s, e) => s + Number(e.salary || 0), 0).toLocaleString()} ${docI18n.t.currencyIqd}`,
+        `${empList.reduce((s, e) => s + Number(e.advancesTotal || 0), 0).toLocaleString()} ${docI18n.t.currencyIqd}`,
+        String(empList.reduce((s, e) => s + Number(e.leaveDaysTotal || 0), 0)),
+        `${payload.grandTotalAmount.toLocaleString()} ${docI18n.t.currencyDinar}`,
+      ],
+    };
+  }
+
+  if (payload.kind === 'net_profit_report') {
+    return {
+      brand: payload.brand,
+      lang: activeLang,
+      logoOnly: true,
+      title: docI18n.t.printNetProfitHeader,
+      subtitle: docI18n.tf('printPeriodLine', {
+        from: payload.fromDate,
+        to: payload.toDate,
+      }),
+      headers: [docI18n.t.acctIncomeStatementTitle, docI18n.t.printColAmount],
+      rows: [
+        [
+          docI18n.t.acctGrossRevenue,
+          `+ ${payload.grossRevenue.toLocaleString()} ${docI18n.t.currencyIqd}`,
+        ],
+        [
+          docI18n.t.acctTotalExpenses,
+          `- ${payload.totalExpenses.toLocaleString()} ${docI18n.t.currencyIqd}`,
+        ],
+        [
+          docI18n.t.acctTotalSalaries,
+          `- ${payload.totalSalaries.toLocaleString()} ${docI18n.t.currencyIqd}`,
+        ],
+        [
+          docI18n.t.acctTotalAdvances,
+          `- ${payload.totalAdvances.toLocaleString()} ${docI18n.t.currencyIqd}`,
+        ],
+        [
+          docI18n.t.acctProfitBeforeTax,
+          `${payload.profitBeforeTax.toLocaleString()} ${docI18n.t.currencyIqd}`,
+        ],
+        [
+          docI18n.tf('acctTaxDeducted', { rate: payload.taxPercent }),
+          `- ${payload.taxAmount.toLocaleString()} ${docI18n.t.currencyIqd}`,
+        ],
+      ],
+      footerRow: [
+        docI18n.t.acctFinalNetProfit,
+        `${payload.netProfit.toLocaleString()} ${docI18n.t.currencyIqd}`,
+      ],
+    };
+  }
+
+  if (payload.kind === 'expenses_report') {
+    return {
+      brand: payload.brand,
+      lang: activeLang,
+      logoOnly: true,
+      title: docI18n.t.printExpensesHeader,
+      subtitle: payload.periodLabel,
+      summaryBoxes: [
+        {
+          label: docI18n.t.acctTotalExpenses,
+          value: `${payload.totalExpenses.toLocaleString()} ${docI18n.t.currencyIqd}`,
+        },
+        {
+          label: docI18n.t.expSelectCategoryLabel,
+          value: String(payload.categoriesCount),
+        },
+      ],
+      headers: [
+        docI18n.t.expSelectCategoryLabel,
+        docI18n.t.printColAmount,
+        docI18n.t.expDateLabel,
+        docI18n.t.expNoteLabel,
+      ],
+      rows: payload.expenses.map((ex) => [
+        ex.category,
+        `${Number(ex.amount || 0).toLocaleString()} ${docI18n.t.currencyIqd}`,
+        ex.expenseDate,
+        ex.note || '—',
+      ]),
+      footerRow: [
+        docI18n.t.printGrandTotalLabel,
+        `${payload.totalExpenses.toLocaleString()} ${docI18n.t.currencyDinar}`,
+        String(payload.expenses.length),
+        payload.periodLabel,
+      ],
+    };
+  }
+
+  if (payload.kind === 'hr_report') {
+    return {
+      brand: payload.brand,
+      lang: activeLang,
+      logoOnly: true,
+      title: docI18n.t.printHrHeader,
+      subtitle: payload.employees.map((e) => e.name).join(' · '),
+      summaryBoxes: [
+        {
+          label: docI18n.t.hrTotalSalariesKpi,
+          value: `${payload.totalSalaries.toLocaleString()} ${docI18n.t.currencyIqd}`,
+        },
+        {
+          label: docI18n.t.hrTotalAdvancesKpi,
+          value: `${payload.totalAdvances.toLocaleString()} ${docI18n.t.currencyIqd}`,
+        },
+        {
+          label: docI18n.t.hrTotalLeavesKpi,
+          value: String(payload.totalLeaveDays),
+        },
+      ],
+      headers: [
+        docI18n.t.hrSelectEmpLabel,
+        docI18n.t.hrColSalary,
+        docI18n.t.hrColAdvances,
+        docI18n.t.hrColLeaves,
+      ],
+      rows: payload.employees.map((emp) => {
+        const adv = payload.hrEntries
+          .filter((e) => e.employeeName === emp.name && e.kind === 'advance')
+          .reduce((s, e) => s + Number(e.amount || 0), 0);
+        const lvs = payload.hrEntries
+          .filter((e) => e.employeeName === emp.name && e.kind === 'leave')
+          .reduce((s, e) => s + Number(e.leaveDays || 0), 0);
+        return [
+          emp.name,
+          `${Math.round(Number(emp.salary || 0)).toLocaleString()} ${docI18n.t.currencyIqd}`,
+          `${adv.toLocaleString()} ${docI18n.t.currencyIqd}`,
+          String(lvs),
+        ];
+      }),
+      footerRow: [
+        docI18n.t.printGrandTotalLabel,
+        `${payload.totalSalaries.toLocaleString()} ${docI18n.t.currencyIqd}`,
+        `${payload.totalAdvances.toLocaleString()} ${docI18n.t.currencyIqd}`,
+        String(payload.totalLeaveDays),
+      ],
+    };
+  }
+
+  if (payload.kind === 'vouchers_archive_report') {
+    return {
+      brand: payload.brand,
+      lang: activeLang,
+      logoOnly: true,
+      title: docI18n.t.printVouchersArchiveHeader,
+      subtitle: payload.periodLabel,
+      summaryBoxes: [
+        {
+          label: docI18n.t.vchTotalKpi,
+          value: `${payload.totalAmount.toLocaleString()} ${docI18n.t.currencyIqd}`,
+        },
+        {
+          label: docI18n.tf('vchArchiveTitle', { count: payload.vouchers.length }),
+          value: String(payload.vouchers.length),
+        },
+      ],
+      headers: [
+        docI18n.t.vchNumberCol,
+        docI18n.t.vchPartyLabel,
+        docI18n.t.expSelectCategoryLabel,
+        docI18n.t.printColAmount,
+        docI18n.t.expDateLabel,
+      ],
+      rows: payload.vouchers.map((v) => [
+        v.voucherNumber,
+        v.partyName,
+        v.category,
+        `${Math.round(Number(v.amount || 0)).toLocaleString()} ${docI18n.t.currencyIqd}`,
+        v.voucherDate,
+      ]),
+      footerRow: [
+        docI18n.t.printGrandTotalLabel,
+        String(payload.vouchers.length),
+        '—',
+        `${payload.totalAmount.toLocaleString()} ${docI18n.t.currencyDinar}`,
+        payload.periodLabel,
+      ],
+    };
+  }
+
+  return undefined;
+}
+
+function getDefaultFileNameForPayload(payload: PrintPayload): string {
+  if (payload.fileName) return payload.fileName;
+  switch (payload.kind) {
+    case 'invoice':
+      return `invoice-${payload.serial || 'doc'}.png`;
+    case 'payment_receipt':
+      return `receipt-${payload.serial || 'doc'}.png`;
+    case 'hotel_map':
+      return 'hotel-map-report.png';
+    case 'group_report':
+      return `group-${payload.groupName}.png`;
+    case 'checkout_report':
+      return `revenue-${payload.fromDate}-to-${payload.toDate}.png`;
+    case 'employee_profits_report':
+      return `employee-profits-${payload.fromDate}-to-${payload.toDate}.png`;
+    case 'net_profit_report':
+      return `net-profit-${payload.fromDate}-to-${payload.toDate}.png`;
+    case 'expenses_report':
+      return `expenses-${payload.fromDate || 'all'}-to-${payload.toDate || 'now'}.png`;
+    case 'hr_report':
+      return 'staff-payroll-hr.png';
+    case 'voucher_receipt':
+      return `voucher-${payload.voucher.voucherNumber || payload.voucher.id}.png`;
+    case 'vouchers_archive_report':
+      return `vouchers-archive-${payload.periodKind || 'all'}.png`;
+  }
+}
+
+export const PrintSheetContent: React.FC<{ payload: PrintPayload }> = ({ payload }) => {
+  const { lang: appLang } = useI18n();
   const activeLang = payload.lang || appLang;
-  const { dir, t, tf, trPayment, trStatus, trType } = getI18nForLang(activeLang);
+  const { t, tf, trPayment, trStatus, trType } = getI18nForLang(activeLang);
 
   return (
-    <div id="direct-print-sheet" dir={dir} lang={activeLang} className="p-4 text-slate-900 bg-white">
+    <>
       {(payload.kind === 'invoice' || payload.kind === 'payment_receipt') && (
         <div className="max-w-lg mx-auto">
           <UnifiedPrintHeader
@@ -353,7 +784,6 @@ export const PrintSheet: React.FC<{ payload: PrintPayload | null }> = ({ payload
             }
             serial={payload.serial}
             compact
-            logoOnly={payload.kind === 'payment_receipt'}
           />
           <div className="divide-y divide-dotted divide-slate-400">
             {payload.rows.map((r, i) => (
@@ -1218,6 +1648,213 @@ export const PrintSheet: React.FC<{ payload: PrintPayload | null }> = ({ payload
           </div>
         </div>
       )}
+    </>
+  );
+};
+
+export const PrintSheet: React.FC<{ payload: PrintPayload | null }> = ({ payload }) => {
+  const { lang: appLang } = useI18n();
+  if (!payload) return null;
+
+  const activeLang = payload.lang || appLang;
+  const { dir } = getI18nForLang(activeLang);
+
+  return (
+    <div id="direct-print-sheet" dir={dir} lang={activeLang} className="p-4 text-slate-900 bg-white">
+      <PrintSheetContent payload={payload} />
+    </div>
+  );
+};
+
+export const PrintPreviewModal: React.FC<{
+  request: PrintPreviewRequest | null;
+  onClose: () => void;
+  onConfirmPrint: (payload: PrintPayload) => void;
+}> = ({ request, onClose, onConfirmPrint }) => {
+  const { lang: appLang, t } = useI18n();
+  const [previewLang, setPreviewLang] = useState<AppLanguage>(
+    request?.payload.lang || appLang
+  );
+  const [sharing, setSharing] = useState(false);
+  const previewCardRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    if (request) {
+      setPreviewLang(request.payload.lang || appLang);
+      setSharing(false);
+    }
+  }, [request, appLang]);
+
+  useEffect(() => {
+    if (!request) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') onClose();
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [request, onClose]);
+
+  if (!request) return null;
+
+  const resolved = resolvePrintPayloadForLang(request.payload, previewLang);
+  const docI18n = getI18nForLang(previewLang);
+  const isReceiptKind =
+    resolved.kind === 'invoice' ||
+    resolved.kind === 'payment_receipt' ||
+    resolved.kind === 'voucher_receipt';
+  const sharePhone =
+    request.whatsappPhone || resolved.whatsappPhone || resolved.brand.hotelPhone;
+  const shareFileName = request.fileName || getDefaultFileNameForPayload(resolved);
+
+  const handleConfirmShare = async () => {
+    setSharing(true);
+    try {
+      let ok = false;
+      if (resolved.kind === 'invoice' || resolved.kind === 'payment_receipt') {
+        ok = await captureStructuredReceiptToPngAndShare({
+          brand: resolved.brand,
+          lang: previewLang,
+          title:
+            resolved.kind === 'payment_receipt'
+              ? resolved.title || docI18n.t.printDefaultReceiptTitle
+              : resolved.title,
+          serial: resolved.serial,
+          rows: resolved.rows,
+          footerText: resolved.printedAt,
+          showHeaderQrs: true,
+          fileName: shareFileName,
+          whatsappPhone: sharePhone,
+        });
+      } else {
+        ok = await captureElementToPngAndShare(
+          previewCardRef.current,
+          shareFileName,
+          sharePhone,
+          buildFallbackTableForPayload(resolved, previewLang)
+        );
+      }
+      if (!ok) {
+        request.onShareError?.();
+      }
+    } catch {
+      request.onShareError?.();
+    } finally {
+      setSharing(false);
+    }
+  };
+
+  const handleConfirmPrint = () => {
+    onConfirmPrint(resolved);
+  };
+
+  const previewTitle =
+    request.defaultAction === 'share'
+      ? t.adminSharePngBtn
+      : request.defaultAction === 'export'
+        ? t.exportPreviewBtn
+        : t.print;
+
+  return (
+    <div
+      className="fixed inset-0 z-[95] flex items-center justify-center bg-black/70 backdrop-blur-xs p-2 sm:p-4"
+      onClick={onClose}
+    >
+      <div
+        role="dialog"
+        aria-modal="true"
+        className={`w-full ${
+          isReceiptKind ? 'max-w-xl' : 'max-w-4xl'
+        } max-h-[94vh] flex flex-col rounded-[20px] bg-[var(--app-surface)] text-[var(--theme-text-main)] border border-[var(--theme-border-soft)] overflow-hidden shadow-2xl`}
+        onClick={(e) => e.stopPropagation()}
+      >
+        {/* Header */}
+        <div
+          className={`${
+            request.defaultAction === 'share' ? 'btn-grad-success' : 'btn-grad-primary'
+          } rounded-none flex items-center justify-between gap-2 px-4 sm:px-5 py-3 text-white shrink-0`}
+        >
+          <div className="flex items-center gap-2 font-extrabold text-sm">
+            {request.defaultAction === 'share' ? (
+              <Share2 className="w-4 h-4 shrink-0" />
+            ) : request.defaultAction === 'export' ? (
+              <FileOutput className="w-4 h-4 shrink-0" />
+            ) : (
+              <Printer className="w-4 h-4 shrink-0" />
+            )}
+            <span>{previewTitle}</span>
+          </div>
+          <button
+            type="button"
+            onClick={onClose}
+            className="min-h-[34px] min-w-[34px] rounded-lg bg-white/15 hover:bg-white/25 flex items-center justify-center cursor-pointer"
+            aria-label={t.close}
+          >
+            <X className="w-4 h-4" />
+          </button>
+        </div>
+
+        {/* Language Selector strictly inside preview */}
+        <div className="px-3 sm:px-4 pt-3 shrink-0">
+          <DocumentLangSelector value={previewLang} onChange={setPreviewLang} compact />
+        </div>
+
+        {/* Exact live preview matching PrintSheet & PNG output */}
+        <div className="flex-1 overflow-auto p-3 sm:p-4">
+          <div className="overflow-x-auto pb-1">
+            <div
+              ref={previewCardRef}
+              dir={docI18n.dir}
+              lang={previewLang}
+              className={
+                isReceiptKind
+                  ? 'invoice-capture-card !mx-auto'
+                  : 'report-capture-card !mx-auto'
+              }
+            >
+              <PrintSheetContent payload={resolved} />
+            </div>
+          </div>
+        </div>
+
+        {/* Action footer: icons only on mobile, text labels on desktop */}
+        <div className="flex items-center justify-between gap-2 px-4 sm:px-5 py-3 border-t border-[var(--theme-border-soft)] bg-[var(--theme-surface-light)] shrink-0">
+          <button
+            type="button"
+            onClick={onClose}
+            className="btn-grad-secondary px-4 min-h-[40px] text-xs"
+          >
+            {t.close}
+          </button>
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              disabled={sharing}
+              onClick={() => void handleConfirmShare()}
+              aria-label={t.adminSharePngBtn}
+              title={t.adminSharePngBtn}
+              className={`btn-grad-success w-10 h-10 p-0 sm:w-auto sm:h-auto sm:px-4 sm:min-h-[40px] text-xs inline-flex items-center justify-center gap-1.5 disabled:opacity-55 ${
+                request.defaultAction === 'share' ? 'ring-2 ring-emerald-400/60' : ''
+              }`}
+            >
+              <Share2 className="w-4 h-4 shrink-0" />
+              <span className="hidden sm:inline">{t.adminSharePngBtn}</span>
+            </button>
+            <button
+              type="button"
+              disabled={sharing}
+              onClick={handleConfirmPrint}
+              aria-label={t.print}
+              title={t.print}
+              className={`btn-grad-primary w-10 h-10 p-0 sm:w-auto sm:h-auto sm:px-4 sm:min-h-[40px] text-xs inline-flex items-center justify-center gap-1.5 disabled:opacity-55 ${
+                request.defaultAction === 'print' ? 'ring-2 ring-sky-400/60' : ''
+              }`}
+            >
+              <Printer className="w-4 h-4 shrink-0" />
+              <span className="hidden sm:inline">{t.print}</span>
+            </button>
+          </div>
+        </div>
+      </div>
     </div>
   );
 };

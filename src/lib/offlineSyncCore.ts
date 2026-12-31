@@ -860,7 +860,17 @@ export function applyPendingOpsToAppState(
             bookingPayment: 'FIB',
             bookingDeposit: '',
           });
-          rooms.sort((a, b) => Number(a.rowIndex) - Number(b.rowIndex));
+          rooms.sort((a, b) => {
+            const na = String(a.number ?? '').trim().toUpperCase();
+            const nb = String(b.number ?? '').trim().toUpperCase();
+            if (na !== nb) {
+              if (!na) return 1;
+              if (!nb) return -1;
+              const cmp = na.localeCompare(nb, 'en', { numeric: true, sensitivity: 'base' });
+              if (cmp !== 0) return cmp;
+            }
+            return Number(a.rowIndex) - Number(b.rowIndex);
+          });
         }
         break;
       }
