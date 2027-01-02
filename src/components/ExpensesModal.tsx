@@ -10,6 +10,10 @@ import {
   recordPinSuccess,
   usePinAttemptStatus,
 } from '../lib/pinAttemptLimiter';
+import {
+  getLocalFirstDayOfMonthIso as firstDayOfMonthIso,
+  getLocalTodayIso as todayIso,
+} from '../lib/utils';
 import type { ExpenseCategorySummary, ExpenseRecord, HotelBrandInfo } from '../types';
 import { CHART_PALETTE, DonutBreakdownChart } from './FinancialCharts';
 import type { PrintPayload } from './PrintSheet';
@@ -41,15 +45,6 @@ interface ExpensesModalProps {
   onExport?: (payload: PrintPayload) => void;
   onShare?: (payload: PrintPayload, opts?: { fileName?: string; whatsappPhone?: string }) => void;
   showAlert: (title: string, msg: string, tone: 'info' | 'success' | 'warn' | 'error') => void;
-}
-
-function todayIso(): string {
-  return new Date().toISOString().slice(0, 10);
-}
-
-function firstDayOfMonthIso(): string {
-  const d = new Date();
-  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-01`;
 }
 
 export const ExpensesModal: React.FC<ExpensesModalProps> = ({

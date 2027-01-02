@@ -260,6 +260,11 @@ input[type="number"] {
   #app-shell-root[data-sidebar-collapsed="0"] {
     --sidebar-w: 252px;
   }
+  /* Desktop-only (>=768px): align 40px hotel icon center (11.5px + 20px = 31.5px)
+     with collapsed sidebar toggle button center ((64px - 1px border) / 2 = 31.5px). */
+  #app-shell-root .rtm-hdr-inner-dash {
+    padding-inline-start: 11.5px !important;
+  }
 }
 
 .dashboard-l-banner {

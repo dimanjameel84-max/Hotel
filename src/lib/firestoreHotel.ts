@@ -3,6 +3,7 @@ import {
   deleteDoc,
   doc,
   getDoc,
+  getDocFromServer,
   getDocs,
   limit,
   onSnapshot,
@@ -40,6 +41,8 @@ import type {
   RoomData,
   RoomStatus,
   RoomType,
+  TrustedBrowserInfo,
+  TrustedBrowsersResponse,
   UndoSnapshotPayload,
   UserRole,
   VoucherRecord,
@@ -71,9 +74,19 @@ import {
   type PageCursor,
 } from './firestoreQueries';
 import {
+  buildUpdatedTrustedBrowserRecord,
   clearPersistedSessionMeta,
+  clearTrustedBrowserRecord,
+  detectBrowserLabel,
+  hasTrustedAccountForRole,
+  isRevokedByCentralRecord,
+  isTrustedBrowserRecordValid,
   loadPersistedSessionMeta,
+  loadTrustedBrowserRecord,
+  parseTrustedBrowserEntry,
   savePersistedSessionMeta,
+  saveTrustedBrowserRecord,
+  serializeTrustedBrowserEntry,
 } from './sessionPersistence';
 import {
   calcNightsBetweenDates,
@@ -113,6 +126,7 @@ import {
   SyncConflictError,
 } from './offlineSyncEngine';
 import {
+  getOrCreateDeviceId,
   listOperations,
   loadArchiveSnapshot,
   loadOfflineAuthCache,
@@ -234,6 +248,9 @@ interface HotelPrivateDoc {
   licenseExpiryDate: string;
   taxPercent?: number;
   playConfig: PlayStoreConfig;
+  trustedBrowsers?: string[];
+  revokedBrowserIds?: string[];
+  minTrustEpoch?: number;
   ownerUid: string;
   updatedAt?: Timestamp;
 }
@@ -342,6 +359,8 @@ interface AuditLogDoc {
 const HOTEL_ID_STORAGE_KEY = 'rtm_active_hotel_id';
 
 let activeSession: HotelSession | null = null;
+let offlineVerifiedSession: { uid: string; hotelId: string; deviceId: string } | null = null;
+let lastRevocationCheckAt = 0;
 const actorTickets = new Map<string, ActorTicket>();
 const mediaCache = new Map<string, string>();
 const inFlightMediaReads = new Map<string, Promise<string>>();
@@ -484,6 +503,7 @@ export function setActiveSessionToken(_token: string) {
 
 export function clearActiveSessionToken() {
   activeSession = null;
+  offlineVerifiedSession = null;
   clearPersistedSessionMeta();
   actorTickets.clear();
   mediaCache.clear();
@@ -501,7 +521,7 @@ export function clearActiveSessionToken() {
 
 function setActiveSession(sess: HotelSession): void {
   activeSession = sess;
-  const uid = auth.currentUser?.uid;
+  const uid = auth.currentUser?.uid || (offlineVerifiedSession?.hotelId === sess.hotelId ? offlineVerifiedSession.uid : '');
   if (uid) {
     savePersistedSessionMeta({
       uid,
@@ -512,6 +532,126 @@ function setActiveSession(sess: HotelSession): void {
       remember: sess.rememberBrowser === true,
     });
   }
+}
+
+async function enforceRemoteBrowserTrust(
+  hotelId: string,
+  priv: HotelPrivateDoc | null | undefined,
+  opts?: { notifySessionExpired?: boolean }
+): Promise<boolean> {
+  if (!hotelId || !priv) return false;
+  const localTrust = loadTrustedBrowserRecord();
+  if (!localTrust || localTrust.hotelId !== hotelId) return false;
+  const deviceId = await getOrCreateDeviceId().catch(() => '');
+  if (deviceId && localTrust.deviceId !== deviceId) return false;
+  if (!isRevokedByCentralRecord(localTrust, priv)) return false;
+
+  clearTrustedBrowserRecord();
+  const hadActiveSession = Boolean(activeSession && activeSession.hotelId === hotelId);
+  activeSession = null;
+  offlineVerifiedSession = null;
+  clearPersistedSessionMeta();
+  actorTickets.clear();
+  if (hadActiveSession && opts?.notifySessionExpired !== false && sessionExpiredHandler) {
+    sessionExpiredHandler();
+  }
+  return true;
+}
+
+async function checkCentralBrowserRevocationOnReconnect(hotelId: string): Promise<void> {
+  if (!hotelId || isBrowserOffline() || !isFirebaseConfigured) return;
+  const now = Date.now();
+  if (now - lastRevocationCheckAt < 3000) return;
+  lastRevocationCheckAt = now;
+
+  const user = await waitForAuthReady().catch(() => null);
+  if (!user || !user.emailVerified) return;
+
+  const localTrust = loadTrustedBrowserRecord();
+  const matchesActive = Boolean(activeSession && activeSession.hotelId === hotelId);
+  if ((!localTrust || localTrust.hotelId !== hotelId) && !matchesActive) return;
+
+  try {
+    const snap = await getDocFromServer(hotelPrivateRef(hotelId));
+    if (!snap.exists()) return;
+    const priv = snap.data() as HotelPrivateDoc;
+    await enforceRemoteBrowserTrust(hotelId, priv, { notifySessionExpired: true });
+    // Keep local license status synchronized on reconnect as well
+    if (localTrust && localTrust.hotelId === hotelId) {
+      const cache = await loadOfflineAuthCache(hotelId);
+      if (cache) {
+        void saveOfflineAuthCache(hotelId, {
+          ...cache,
+          licenseActive: priv.licenseActive,
+          licenseExpiryDate: priv.licenseExpiryDate || '',
+          ownerUid: priv.ownerUid || cache.ownerUid,
+          updatedAt: Date.now(),
+        });
+      }
+    }
+  } catch {
+    // ignore transient network errors during background reconnect check
+  }
+}
+
+export async function getTrustedBrowserStatus(providedHotelId?: string): Promise<{
+  trusted: boolean;
+  hotelId: string;
+  email: string;
+  deviceId: string;
+  accounts: Array<{ role: UserRole; name: string }>;
+}> {
+  const trust = loadTrustedBrowserRecord();
+  const deviceId = await getOrCreateDeviceId().catch(() => '');
+  if (!trust || !deviceId) {
+    return { trusted: false, hotelId: '', email: '', deviceId, accounts: [] };
+  }
+  const expectedHotel = isValidTenantId(providedHotelId)
+    ? providedHotelId
+    : readHotelIdFromUrl() || trust.hotelId;
+  const valid = isTrustedBrowserRecordValid(trust, { deviceId, hotelId: expectedHotel });
+  if (!valid) {
+    return { trusted: false, hotelId: '', email: '', deviceId, accounts: [] };
+  }
+  return {
+    trusted: true,
+    hotelId: trust.hotelId,
+    email: trust.email || '',
+    deviceId: trust.deviceId,
+    accounts: trust.accounts.map((a) => ({ role: a.role, name: a.name })),
+  };
+}
+
+function checkCachedLicenseStatus(params: {
+  cache?: { licenseActive?: boolean; licenseExpiryDate?: string } | null;
+  appState?: AppStateResponse | null;
+  pub?: PublicStateResponse | null;
+}): { expired: boolean; active: boolean; message: string } {
+  const defaultMsg =
+    'انتهت صلاحية تفعيل النظام. يرجى التواصل مع واتساب النظام (009647701608277) لتجديد الترخيص.';
+
+  const checkExpiryDate = (expiryDate?: string): boolean => {
+    if (!expiryDate) return false;
+    const exp = new Date(`${expiryDate}T23:59:59.999`);
+    return !Number.isNaN(exp.getTime()) && Date.now() > exp.getTime();
+  };
+
+  if (params.cache && typeof params.cache.licenseActive === 'boolean') {
+    if (!params.cache.licenseActive || checkExpiryDate(params.cache.licenseExpiryDate)) {
+      return { expired: true, active: false, message: defaultMsg };
+    }
+    return { expired: false, active: true, message: '' };
+  }
+  if (params.appState && typeof params.appState.licenseActive === 'boolean') {
+    if (!params.appState.licenseActive || checkExpiryDate(params.appState.licenseExpiryDate)) {
+      return { expired: true, active: false, message: params.appState.message || defaultMsg };
+    }
+    return { expired: false, active: true, message: '' };
+  }
+  if (params.pub && (params.pub.isExpired || params.pub.isActivated === false)) {
+    return { expired: true, active: false, message: params.pub.message || defaultMsg };
+  }
+  return { expired: false, active: true, message: '' };
 }
 
 const staffAuthCache = new Map<string, { authorized: boolean; expiresAt: number }>();
@@ -639,6 +779,32 @@ export async function tryRestoreSession(): Promise<{
     return { restored: false };
   }
 
+  // Enforce central revocation immediately when restoring online
+  if (!isBrowserOffline() && !networkError) {
+    try {
+      const privSnap = await getDocFromServer(hotelPrivateRef(meta.hotelId));
+      if (privSnap.exists()) {
+        const revoked = await enforceRemoteBrowserTrust(
+          meta.hotelId,
+          privSnap.data() as HotelPrivateDoc,
+          { notifySessionExpired: false }
+        );
+        if (revoked) {
+          return { restored: false };
+        }
+      }
+    } catch {
+      // ignore transient network failures; local trust remains intact until next online check
+    }
+  } else {
+    const localTrust = loadTrustedBrowserRecord();
+    if (localTrust && localTrust.hotelId === meta.hotelId && localTrust.revoked) {
+      clearPersistedSessionMeta();
+      clearTrustedBrowserRecord();
+      return { restored: false };
+    }
+  }
+
   const token = generateSafeId('sess');
   activeSession = {
     token,
@@ -750,8 +916,14 @@ function cleanExternalOrRefUrl(v: unknown): string {
 }
 
 function requireHotelSession(): HotelSession {
-  if (!activeSession || Date.now() > activeSession.expiresAt || !auth.currentUser) {
+  const hasOfflineVerified = Boolean(
+    activeSession &&
+      offlineVerifiedSession &&
+      offlineVerifiedSession.hotelId === activeSession.hotelId
+  );
+  if (!activeSession || Date.now() > activeSession.expiresAt || (!auth.currentUser && !hasOfflineVerified)) {
     activeSession = null;
+    offlineVerifiedSession = null;
     clearPersistedSessionMeta();
     if (sessionExpiredHandler) sessionExpiredHandler();
     throw new Error('SESSION_EXPIRED');
@@ -760,14 +932,17 @@ function requireHotelSession(): HotelSession {
     throw new Error('انتهت صلاحية تفعيل النظام. يرجى التواصل مع واتساب النظام (009647701608277) لتجديد الترخيص.');
   }
   activeSession.expiresAt = Date.now() + SESSION_TTL_MS;
-  savePersistedSessionMeta({
-    uid: auth.currentUser.uid,
-    hotelId: activeSession.hotelId,
-    role: activeSession.role,
-    name: activeSession.name,
-    expiresAt: activeSession.expiresAt,
-    remember: activeSession.rememberBrowser === true,
-  });
+  const uid = auth.currentUser?.uid || offlineVerifiedSession?.uid || '';
+  if (uid) {
+    savePersistedSessionMeta({
+      uid,
+      hotelId: activeSession.hotelId,
+      role: activeSession.role,
+      name: activeSession.name,
+      expiresAt: activeSession.expiresAt,
+      remember: activeSession.rememberBrowser === true,
+    });
+  }
   return activeSession;
 }
 
@@ -990,7 +1165,16 @@ async function resolveActiveHotelId(providedHotelId?: string): Promise<string> {
   if (cachedHotelId) return cachedHotelId;
 
   const user = await waitForAuthReady();
-  if (!user) return '';
+  if (!user) {
+    if (isBrowserOffline()) {
+      const trust = loadTrustedBrowserRecord();
+      if (trust && isValidTenantId(trust.hotelId)) {
+        cachedHotelId = trust.hotelId;
+        return trust.hotelId;
+      }
+    }
+    return '';
+  }
 
   try {
     const ownSnap = await getDoc(hotelPublicRef(user.uid));
@@ -1021,6 +1205,14 @@ async function resolveActiveHotelId(providedHotelId?: string): Promise<string> {
     // ignore lookup issues
   }
 
+  if (isBrowserOffline()) {
+    const trust = loadTrustedBrowserRecord();
+    if (trust && trust.uid === user.uid && isValidTenantId(trust.hotelId)) {
+      cachedHotelId = trust.hotelId;
+      return trust.hotelId;
+    }
+  }
+
   return '';
 }
 
@@ -1041,9 +1233,39 @@ export async function getCurrentGoogleAuthStatus(): Promise<{
 }> {
   const user = await waitForAuthReady();
   if (!user) {
+    if (isBrowserOffline()) {
+      const trustStatus = await getTrustedBrowserStatus();
+      if (trustStatus.trusted) {
+        const trust = loadTrustedBrowserRecord();
+        if (trust) {
+          return {
+            signedIn: true,
+            uid: trust.uid,
+            email: trust.email || '',
+            displayName: trust.email || '',
+            authorized: true,
+          };
+        }
+      }
+    }
     return { signedIn: false, uid: '', email: '', displayName: '', authorized: false };
   }
-  const authorized = await isCurrentUserAuthorizedStaff();
+  let authorized = await isCurrentUserAuthorizedStaff();
+  if (!authorized && isBrowserOffline()) {
+    const trust = loadTrustedBrowserRecord();
+    const deviceId = await getOrCreateDeviceId().catch(() => '');
+    const hotelId = await resolveActiveHotelId().catch(() => '');
+    if (
+      trust &&
+      isTrustedBrowserRecordValid(trust, {
+        deviceId,
+        hotelId: hotelId || trust.hotelId,
+        uid: user.uid,
+      })
+    ) {
+      authorized = true;
+    }
+  }
   return {
     signedIn: true,
     uid: user.uid,
@@ -1095,6 +1317,7 @@ export async function switchGoogleAccount(): Promise<{
   authorized: boolean;
 }> {
   clearActiveSessionToken();
+  clearTrustedBrowserRecord();
   clearSavedHotelId();
   clearHotelFromBrowserUrl();
   const user = await signInWithGoogle();
@@ -1888,6 +2111,9 @@ async function composeAppStateFromDocs(params: {
         salary: Number(e.salary || 0),
         accessRole: normalizeEmployeeAccessRole(e.accessRole) || 'full',
       })),
+      licenseActive: priv.licenseActive ?? lic.active,
+      licenseExpiryDate: priv.licenseExpiryDate || '',
+      ownerUid: priv.ownerUid || syncedPub.ownerUid || '',
     };
     const nextAuthFp = `${hotelId}::${JSON.stringify(nextAuthPayload)}`;
     if (nextAuthFp !== lastAuthCacheFingerprint) {
@@ -1916,6 +2142,17 @@ async function buildFullAppState(
   const hotelId = sess.hotelId;
   void setOfflineSyncHotel(hotelId);
   let pub: HotelPublicDoc | null = null;
+  const sanitizeStateForRole = (state: AppStateResponse): AppStateResponse => {
+    if (sess.role === 'ADMIN') return state;
+    const { playConfig: _p, taxPercent: _t, expenses: _e, hrEntries: _h, vouchers: _v, ...empState } = state;
+    return empState;
+  };
+
+  if (isBrowserOffline()) {
+    const projected = await loadProjectedAppState(hotelId);
+    if (projected) return sanitizeStateForRole(projected);
+  }
+
   let priv: HotelPrivateDoc | null = null;
   try {
     [pub, priv] = await Promise.all([
@@ -1926,7 +2163,7 @@ async function buildFullAppState(
     if (shouldFallbackOffline(err)) {
       await markServerUnreachable();
       const projected = await loadProjectedAppState(hotelId);
-      if (projected) return projected;
+      if (projected) return sanitizeStateForRole(projected);
     }
     throw err;
   }
@@ -1934,7 +2171,7 @@ async function buildFullAppState(
   if (!pub || !pub.isSetup) {
     if (isBrowserOffline()) {
       const projected = await loadProjectedAppState(hotelId);
-      if (projected) return projected;
+      if (projected) return sanitizeStateForRole(projected);
     }
     throw new Error('النظام غير مهيّأ بعد.');
   }
@@ -1943,6 +2180,14 @@ async function buildFullAppState(
   cachedOwnerUid = pub.ownerUid;
   cachedLicenseActive = priv?.licenseActive ?? !pub.isExpired;
   cachedLicenseExpiryDate = priv?.licenseExpiryDate || '';
+
+  // Enforce central revocation using the already-loaded private config (zero extra reads)
+  if (!isBrowserOffline() && priv) {
+    const revoked = await enforceRemoteBrowserTrust(hotelId, priv, { notifySessionExpired: true });
+    if (revoked) {
+      throw new Error('SESSION_EXPIRED');
+    }
+  }
 
   // Check license validity before querying subcollections to avoid wasted reads on expired hotels
   const lic = checkLicenseEffective(pub, priv);
@@ -1966,14 +2211,29 @@ async function buildFullAppState(
     isAdmin &&
     opts?.includeAdminCollections !== false &&
     Boolean(auth.currentUser?.emailVerified && auth.currentUser.uid === pub.ownerUid);
-  const [empDocs, roomDocs, archiveDocs, expenseDocs, hrDocs, voucherDocs] = await Promise.all([
-    readEmployeesDocs(hotelId),
-    readRoomsDocs(hotelId),
-    readArchiveDocs(hotelId),
-    loadAdminCols ? readExpensesDocs(hotelId) : Promise.resolve([] as ExpenseDoc[]),
-    loadAdminCols ? readHrEntriesDocs(hotelId) : Promise.resolve([] as HrEntryDoc[]),
-    loadAdminCols ? readVouchersDocs(hotelId) : Promise.resolve([] as VoucherDoc[]),
-  ]);
+  let empDocs: EmployeeDoc[];
+  let roomDocs: RoomDoc[];
+  let archiveDocs: ArchiveDoc[];
+  let expenseDocs: ExpenseDoc[];
+  let hrDocs: HrEntryDoc[];
+  let voucherDocs: VoucherDoc[];
+  try {
+    [empDocs, roomDocs, archiveDocs, expenseDocs, hrDocs, voucherDocs] = await Promise.all([
+      readEmployeesDocs(hotelId),
+      readRoomsDocs(hotelId),
+      readArchiveDocs(hotelId),
+      loadAdminCols ? readExpensesDocs(hotelId) : Promise.resolve([] as ExpenseDoc[]),
+      loadAdminCols ? readHrEntriesDocs(hotelId) : Promise.resolve([] as HrEntryDoc[]),
+      loadAdminCols ? readVouchersDocs(hotelId) : Promise.resolve([] as VoucherDoc[]),
+    ]);
+  } catch (err) {
+    if (shouldFallbackOffline(err)) {
+      await markServerUnreachable();
+      const projected = await loadProjectedAppState(hotelId);
+      if (projected) return sanitizeStateForRole(projected);
+    }
+    throw err;
+  }
 
   return composeAppStateFromDocs({
     sess,
@@ -2500,27 +2760,160 @@ export const firestoreApi = {
     role?: UserRole;
     name?: string;
   }> {
+    const trimmed = String(name || '').trim();
+    const isAdminLogin = trimmed === 'ADMIN' || trimmed === '__ADMIN__';
+    const targetRole: UserRole = isAdminLogin ? 'ADMIN' : 'EMP';
+    const targetName = isAdminLogin ? 'Admin' : trimmed;
+
+    const attemptOfflineTrustedLogin = async (): Promise<{
+      success: boolean;
+      expired?: boolean;
+      message?: string;
+      token?: string;
+      role?: UserRole;
+      name?: string;
+    }> => {
+      const deviceId = await getOrCreateDeviceId();
+      const trust = loadTrustedBrowserRecord();
+      const urlHotelId = readHotelIdFromUrl();
+      const resolvedHotelId = urlHotelId || cachedHotelId || trust?.hotelId || '';
+
+      if (!trust || !resolvedHotelId || !isTrustedBrowserRecordValid(trust, { deviceId, hotelId: resolvedHotelId })) {
+        throw new Error('تسجيل الدخول لأول مرة من هذا المتصفح يتطلب الاتصال بالإنترنت.');
+      }
+
+      if (auth.currentUser && auth.currentUser.uid !== trust.uid) {
+        throw new Error('المتصفح المحفوظ مرتبط بحساب آخر. يرجى الاتصال بالإنترنت لتسجيل الدخول.');
+      }
+
+      if (!hasTrustedAccountForRole(trust, targetRole, targetName)) {
+        throw new Error('هذا الحساب غير محفوظ للدخول دون إنترنت على هذا المتصفح. يرجى الاتصال بالإنترنت أولاً.');
+      }
+
+      const [cache, cachedApp, cachedPub] = await Promise.all([
+        loadOfflineAuthCache(resolvedHotelId),
+        loadProjectedAppState(resolvedHotelId),
+        loadCachedPublicState(resolvedHotelId),
+      ]);
+
+      if (!cache) {
+        throw new Error('لا توجد بيانات تحقق محفوظة محلياً. يرجى الاتصال بالإنترنت لتسجيل الدخول.');
+      }
+
+      const licCheck = checkCachedLicenseStatus({ cache, appState: cachedApp, pub: cachedPub });
+      if (licCheck.expired) {
+        return { success: false, expired: true, message: licCheck.message };
+      }
+
+      if (!String(pass || '').trim()) {
+        throw new Error('الحساب أو الرمز السري غير صحيح.');
+      }
+
+      if (isAdminLogin) {
+        const ok = await verifyPin(cache.adminPasswordHash, pass);
+        if (!ok) throw new Error('الحساب أو الرمز السري غير صحيح.');
+      } else {
+        const emp = cache.employees.find((e) => e.name === targetName);
+        if (!emp) throw new Error('الحساب أو الرمز السري غير صحيح.');
+        const ok = await verifyPin(emp.passwordHash, pass);
+        if (!ok) throw new Error('الحساب أو الرمز السري غير صحيح.');
+      }
+
+      const now = Date.now();
+      const updatedTrust = buildUpdatedTrustedBrowserRecord(trust, {
+        deviceId,
+        hotelId: resolvedHotelId,
+        uid: trust.uid,
+        email: trust.email,
+        role: targetRole,
+        name: targetName,
+        epoch: trust.epoch,
+        now,
+      });
+      saveTrustedBrowserRecord(updatedTrust);
+
+      cachedHotelId = resolvedHotelId;
+      cachedOwnerUid = cache.ownerUid || cachedOwnerUid;
+      cachedLicenseActive = true;
+      cachedLicenseExpiryDate = cache.licenseExpiryDate || cachedApp?.licenseExpiryDate || '';
+      offlineVerifiedSession = { uid: trust.uid, hotelId: resolvedHotelId, deviceId };
+      void setOfflineSyncHotel(resolvedHotelId);
+
+      const token = generateSafeId('sess');
+      setActiveSession({
+        token,
+        hotelId: resolvedHotelId,
+        role: targetRole,
+        name: targetName,
+        expiresAt: now + SESSION_TTL_MS,
+        rememberBrowser: true,
+      });
+      return { success: true, token, role: targetRole, name: targetName };
+    };
+
     if (isBrowserOffline()) {
-      throw new Error('تسجيل الدخول يتطلب وجود اتصال بالإنترنت.');
+      return attemptOfflineTrustedLogin();
     }
+
     const authReady = await waitForAuthReady();
     if (!authReady) {
+      const trustStatus = await getTrustedBrowserStatus();
+      if (trustStatus.trusted && isBrowserOffline()) {
+        return attemptOfflineTrustedLogin();
+      }
       throw new Error('يرجى تسجيل الدخول بحساب Google المعتمد للمنشأة أولاً.');
     }
-    const hotelId = await requireActiveHotelId();
+
+    let hotelId = '';
+    try {
+      hotelId = await requireActiveHotelId();
+    } catch (err) {
+      if (shouldFallbackOffline(err)) {
+        return attemptOfflineTrustedLogin();
+      }
+      throw err;
+    }
+
     const reachable = await probeServerReachability(hotelId, 5000);
     if (!reachable) {
-      throw new Error('تسجيل الدخول يتطلب وجود اتصال بالإنترنت.');
+      return attemptOfflineTrustedLogin();
     }
-    const authorized = await isCurrentUserAuthorizedStaff(hotelId);
+
+    let authorized = false;
+    try {
+      authorized = await isCurrentUserAuthorizedStaff(hotelId);
+    } catch (err) {
+      if (shouldFallbackOffline(err)) {
+        return attemptOfflineTrustedLogin();
+      }
+      throw err;
+    }
     if (!authorized) {
       throw new Error('حساب Google الحالي غير مصرح له بإدارة هذا الفندق.');
     }
 
-    const [pub, priv] = await Promise.all([
-      readHotelPublicDoc(hotelId),
-      readHotelPrivateDoc(hotelId),
-    ]);
+    let pub: HotelPublicDoc | null = null;
+    let priv: HotelPrivateDoc;
+    try {
+      const [pubDoc, privSnap] = await Promise.all([
+        readHotelPublicDoc(hotelId),
+        getDocFromServer(hotelPrivateRef(hotelId)).catch((err) => {
+          if (shouldFallbackOffline(err)) throw err;
+          return getDoc(hotelPrivateRef(hotelId));
+        }),
+      ]);
+      pub = pubDoc;
+      if (!privSnap.exists()) {
+        throw new Error('لم يتم العثور على إعدادات الأمان الخاصة بالفندق.');
+      }
+      priv = privSnap.data() as HotelPrivateDoc;
+    } catch (err) {
+      if (shouldFallbackOffline(err)) {
+        return attemptOfflineTrustedLogin();
+      }
+      throw err;
+    }
+
     if (!pub || !pub.isSetup) {
       throw new Error('النظام غير مهيّأ بعد.');
     }
@@ -2536,42 +2929,176 @@ export const firestoreApi = {
       return { success: false, expired: true, message: lic.message };
     }
 
-    const trimmed = String(name || '').trim();
-    if (trimmed === 'ADMIN' || trimmed === '__ADMIN__') {
-      const ok = await verifyPin(priv.adminPasswordHash, pass);
-      if (!ok) throw new Error('الحساب أو الرمز السري غير صحيح.');
-      const token = generateSafeId('sess');
-      setActiveSession({
-        token,
-        hotelId,
-        role: 'ADMIN',
-        name: 'Admin',
-        expiresAt: Date.now() + SESSION_TTL_MS,
-        rememberBrowser: rememberBrowser === true,
-      });
-      return { success: true, token, role: 'ADMIN', name: 'Admin' };
+    let emps: EmployeeDoc[] = [];
+    try {
+      emps = await readEmployeesDocs(hotelId);
+    } catch (err) {
+      if (shouldFallbackOffline(err)) {
+        return attemptOfflineTrustedLogin();
+      }
+      throw err;
     }
 
-    const emps = await readEmployeesDocs(hotelId);
-    const emp = emps.find((e) => e.name === trimmed);
-    if (!emp) throw new Error('الحساب أو الرمز السري غير صحيح.');
-    const ok = await verifyPin(emp.passwordHash, pass);
-    if (!ok) throw new Error('الحساب أو الرمز السري غير صحيح.');
+    if (isAdminLogin) {
+      const ok = await verifyPin(priv.adminPasswordHash, pass);
+      if (!ok) throw new Error('الحساب أو الرمز السري غير صحيح.');
+    } else {
+      const emp = emps.find((e) => e.name === targetName);
+      if (!emp) throw new Error('الحساب أو الرمز السري غير صحيح.');
+      const ok = await verifyPin(emp.passwordHash, pass);
+      if (!ok) throw new Error('الحساب أو الرمز السري غير صحيح.');
+    }
+
+    // Always refresh local PBKDF2 offline auth cache on successful online login
+    const nextAuthPayload = {
+      adminPasswordHash: priv.adminPasswordHash || '',
+      employees: emps.map((e) => ({
+        id: e.id,
+        name: e.name,
+        passwordHash: e.passwordHash,
+        salary: Number(e.salary || 0),
+        accessRole: normalizeEmployeeAccessRole(e.accessRole) || 'full',
+      })),
+      licenseActive: priv.licenseActive ?? lic.active,
+      licenseExpiryDate: priv.licenseExpiryDate || '',
+      ownerUid: priv.ownerUid || pub.ownerUid || '',
+    };
+    const nextAuthFp = `${hotelId}::${JSON.stringify(nextAuthPayload)}`;
+    lastAuthCacheFingerprint = nextAuthFp;
+    void saveOfflineAuthCache(hotelId, {
+      ...nextAuthPayload,
+      updatedAt: Date.now(),
+    });
+
+    // Enforce revocation against any previously saved local trust record before updating trust
+    const deviceId = await getOrCreateDeviceId();
+    const existingLocalTrust = loadTrustedBrowserRecord();
+    const wasLocallyRevoked = Boolean(
+      existingLocalTrust &&
+        existingLocalTrust.hotelId === hotelId &&
+        isRevokedByCentralRecord(existingLocalTrust, priv)
+    );
+    const remoteRevokedIds = Array.isArray(priv.revokedBrowserIds) ? priv.revokedBrowserIds : [];
+    const isDeviceCentrallyRevoked = remoteRevokedIds.includes(deviceId);
+    const remoteMinEpoch = Math.max(0, Math.floor(Number(priv.minTrustEpoch || 0)));
+    const parsedRemoteList = (Array.isArray(priv.trustedBrowsers) ? priv.trustedBrowsers : [])
+      .map((s) => parseTrustedBrowserEntry(s))
+      .filter((x): x is NonNullable<typeof x> => Boolean(x));
+    const existingRemoteEntry = parsedRemoteList.find((e) => e.deviceId === deviceId);
+
+    if (wasLocallyRevoked) {
+      clearTrustedBrowserRecord();
+    }
+
+    let keepRemembered = rememberBrowser === true;
+    const now = Date.now();
+    if (rememberBrowser === true) {
+      const baseEpoch = Math.max(
+        remoteMinEpoch,
+        existingRemoteEntry?.epoch || 0,
+        wasLocallyRevoked ? (existingLocalTrust?.epoch || 0) : 0,
+        0
+      );
+      const nextEpoch =
+        wasLocallyRevoked || isDeviceCentrallyRevoked
+          ? baseEpoch + 1
+          : Math.max(1, baseEpoch || 1);
+
+      const updatedLocal = buildUpdatedTrustedBrowserRecord(
+        wasLocallyRevoked || isDeviceCentrallyRevoked ? null : existingLocalTrust,
+        {
+          deviceId,
+          hotelId,
+          uid: authReady.uid,
+          email: authReady.email || '',
+          role: targetRole,
+          name: targetName,
+          epoch: nextEpoch,
+          now,
+        }
+      );
+      saveTrustedBrowserRecord(updatedLocal);
+
+      // Persist centrally if current user is the hotel owner
+      if (authReady.emailVerified && authReady.uid === pub.ownerUid) {
+        const nextEntryRaw = serializeTrustedBrowserEntry({
+          deviceId,
+          epoch: nextEpoch,
+          savedAt: updatedLocal.savedAt,
+          lastVerifiedAt: now,
+          label: detectBrowserLabel(),
+          accounts: updatedLocal.accounts.map((a) => ({ role: a.role, name: a.name })),
+        });
+        const nextTrustedList = [
+          nextEntryRaw,
+          ...parsedRemoteList
+            .filter((e) => e.deviceId !== deviceId)
+            .map((e) => serializeTrustedBrowserEntry(e)),
+        ].slice(0, 20);
+        const nextRevokedList = remoteRevokedIds.filter((id) => id !== deviceId).slice(0, 50);
+        try {
+          await updateDoc(hotelPrivateRef(hotelId), {
+            trustedBrowsers: nextTrustedList,
+            revokedBrowserIds: nextRevokedList,
+            minTrustEpoch: remoteMinEpoch,
+            updatedAt: serverTimestamp(),
+          });
+        } catch {
+          // Do not fail login if central metadata update hits a transient error
+        }
+      }
+    } else if (
+      !wasLocallyRevoked &&
+      !isDeviceCentrallyRevoked &&
+      existingLocalTrust &&
+      isTrustedBrowserRecordValid(existingLocalTrust, {
+        deviceId,
+        hotelId,
+        uid: authReady.uid,
+        role: targetRole,
+        name: targetName,
+      })
+    ) {
+      // Preserve previously saved browser trust on normal re-login without re-checking box
+      keepRemembered = true;
+      saveTrustedBrowserRecord(
+        buildUpdatedTrustedBrowserRecord(existingLocalTrust, {
+          deviceId,
+          hotelId,
+          uid: authReady.uid,
+          email: authReady.email || existingLocalTrust.email,
+          role: targetRole,
+          name: targetName,
+          epoch: existingLocalTrust.epoch,
+          now,
+        })
+      );
+    }
+
+    offlineVerifiedSession = null;
+    cachedHotelId = hotelId;
+    cachedOwnerUid = pub.ownerUid;
+    cachedLicenseActive = priv.licenseActive ?? lic.active;
+    cachedLicenseExpiryDate = priv.licenseExpiryDate || '';
+    void setOfflineSyncHotel(hotelId);
 
     const token = generateSafeId('sess');
     setActiveSession({
       token,
       hotelId,
-      role: 'EMP',
-      name: emp.name,
-      expiresAt: Date.now() + SESSION_TTL_MS,
-      rememberBrowser: rememberBrowser === true,
+      role: targetRole,
+      name: targetName,
+      expiresAt: now + SESSION_TTL_MS,
+      rememberBrowser: keepRemembered,
     });
-    return { success: true, token, role: 'EMP', name: emp.name };
+    return { success: true, token, role: targetRole, name: targetName };
   },
 
   async logout(): Promise<{ success: boolean }> {
+    // Clear active UI session only; keep explicitly saved trusted-browser recognition
+    // so reopening offline still recognizes the browser and requires the PIN again.
     activeSession = null;
+    offlineVerifiedSession = null;
     clearPersistedSessionMeta();
     actorTickets.clear();
     return { success: true };
@@ -2579,8 +3106,133 @@ export const firestoreApi = {
 
   async signOutGoogleAccount(): Promise<void> {
     clearActiveSessionToken();
+    clearTrustedBrowserRecord();
     clearSavedHotelId();
     await signOutGoogle();
+  },
+
+  async getTrustedBrowsers(): Promise<TrustedBrowsersResponse> {
+    const sess = requireAdminSession();
+    const hotelId = sess.hotelId;
+    const currentDeviceId = await getOrCreateDeviceId().catch(() => '');
+    if (isBrowserOffline()) {
+      throw new Error('إدارة المتصفحات المعتمدة تتطلب وجود اتصال بالإنترنت.');
+    }
+    const [pub, privSnap] = await Promise.all([
+      readHotelPublicDoc(hotelId),
+      getDocFromServer(hotelPrivateRef(hotelId)).catch(() => getDoc(hotelPrivateRef(hotelId))),
+    ]);
+    if (!privSnap.exists()) {
+      return {
+        currentDeviceId,
+        minTrustEpoch: 0,
+        revokedBrowserIds: [],
+        browsers: [],
+        canManage: false,
+      };
+    }
+    const priv = privSnap.data() as HotelPrivateDoc;
+    const canManage = Boolean(
+      auth.currentUser?.emailVerified && pub?.ownerUid && auth.currentUser.uid === pub.ownerUid
+    );
+    const revokedBrowserIds = Array.isArray(priv.revokedBrowserIds) ? priv.revokedBrowserIds : [];
+    const browsers: TrustedBrowserInfo[] = (Array.isArray(priv.trustedBrowsers) ? priv.trustedBrowsers : [])
+      .map((raw) => parseTrustedBrowserEntry(raw))
+      .filter((e): e is NonNullable<typeof e> => Boolean(e))
+      .filter((e) => !revokedBrowserIds.includes(e.deviceId))
+      .sort((a, b) => b.lastVerifiedAt - a.lastVerifiedAt)
+      .map((e) => ({
+        ...e,
+        isCurrent: Boolean(currentDeviceId && e.deviceId === currentDeviceId),
+      }));
+
+    return {
+      currentDeviceId,
+      minTrustEpoch: Math.max(0, Math.floor(Number(priv.minTrustEpoch || 0))),
+      revokedBrowserIds,
+      browsers,
+      canManage,
+    };
+  },
+
+  async revokeTrustedBrowser(deviceId: string): Promise<TrustedBrowsersResponse> {
+    const sess = requireAdminSession();
+    const hotelId = sess.hotelId;
+    const targetId = String(deviceId || '').trim();
+    if (!targetId) {
+      throw new Error('معرّف المتصفح غير صالح.');
+    }
+    if (isBrowserOffline()) {
+      throw new Error('إلغاء اعتماد المتصفح يتطلب وجود اتصال بالإنترنت.');
+    }
+    const [pub, privSnap] = await Promise.all([
+      readHotelPublicDoc(hotelId),
+      getDocFromServer(hotelPrivateRef(hotelId)),
+    ]);
+    if (!auth.currentUser?.emailVerified || !pub?.ownerUid || auth.currentUser.uid !== pub.ownerUid) {
+      throw new Error('هذه العملية متاحة لحساب مالك الفندق فقط.');
+    }
+    if (!privSnap.exists()) {
+      throw new Error('لم يتم العثور على إعدادات الأمان الخاصة بالفندق.');
+    }
+    const priv = privSnap.data() as HotelPrivateDoc;
+    const existingTrusted = (Array.isArray(priv.trustedBrowsers) ? priv.trustedBrowsers : [])
+      .map((raw) => parseTrustedBrowserEntry(raw))
+      .filter((e): e is NonNullable<typeof e> => Boolean(e))
+      .filter((e) => e.deviceId !== targetId)
+      .map((e) => serializeTrustedBrowserEntry(e))
+      .slice(0, 20);
+    const existingRevoked = Array.isArray(priv.revokedBrowserIds) ? priv.revokedBrowserIds : [];
+    const nextRevoked = [targetId, ...existingRevoked.filter((id) => id !== targetId)].slice(0, 50);
+
+    await updateDoc(hotelPrivateRef(hotelId), {
+      trustedBrowsers: existingTrusted,
+      revokedBrowserIds: nextRevoked,
+      updatedAt: serverTimestamp(),
+    });
+
+    const currentDeviceId = await getOrCreateDeviceId().catch(() => '');
+    if (currentDeviceId && currentDeviceId === targetId) {
+      clearTrustedBrowserRecord();
+    }
+
+    return firestoreApi.getTrustedBrowsers();
+  },
+
+  async revokeAllTrustedBrowsers(): Promise<TrustedBrowsersResponse> {
+    const sess = requireAdminSession();
+    const hotelId = sess.hotelId;
+    if (isBrowserOffline()) {
+      throw new Error('إلغاء اعتماد المتصفحات يتطلب وجود اتصال بالإنترنت.');
+    }
+    const [pub, privSnap] = await Promise.all([
+      readHotelPublicDoc(hotelId),
+      getDocFromServer(hotelPrivateRef(hotelId)),
+    ]);
+    if (!auth.currentUser?.emailVerified || !pub?.ownerUid || auth.currentUser.uid !== pub.ownerUid) {
+      throw new Error('هذه العملية متاحة لحساب مالك الفندق فقط.');
+    }
+    if (!privSnap.exists()) {
+      throw new Error('لم يتم العثور على إعدادات الأمان الخاصة بالفندق.');
+    }
+    const priv = privSnap.data() as HotelPrivateDoc;
+    const parsedTrusted = (Array.isArray(priv.trustedBrowsers) ? priv.trustedBrowsers : [])
+      .map((raw) => parseTrustedBrowserEntry(raw))
+      .filter((e): e is NonNullable<typeof e> => Boolean(e));
+    const maxEntryEpoch = parsedTrusted.reduce((m, e) => Math.max(m, e.epoch), 0);
+    const currentMin = Math.max(0, Math.floor(Number(priv.minTrustEpoch || 0)));
+    const nextMinEpoch = Math.max(currentMin, maxEntryEpoch) + 1;
+
+    await updateDoc(hotelPrivateRef(hotelId), {
+      trustedBrowsers: [],
+      revokedBrowserIds: [],
+      minTrustEpoch: nextMinEpoch,
+      updatedAt: serverTimestamp(),
+    });
+
+    clearTrustedBrowserRecord();
+
+    return firestoreApi.getTrustedBrowsers();
   },
 
   async verifyActor(
@@ -8284,9 +8936,13 @@ async function executeQueuedHotelOp(
 registerOfflineSyncHandlers({
   executeOp: executeQueuedHotelOp,
   uploadMedia: uploadOfflineMediaRecord,
+  onReconnect: async (hotelId) => {
+    await checkCentralBrowserRevocationOnReconnect(hotelId);
+  },
   onAfterSync: async (hotelId) => {
     invalidateArchiveCache();
     invalidateFinancialCaches();
+    await checkCentralBrowserRevocationOnReconnect(hotelId);
     if (activeSession && activeSession.hotelId === hotelId && offlineStateRefreshHandler) {
       const fresh = await buildFullAppState(activeSession);
       offlineStateRefreshHandler(fresh);

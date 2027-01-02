@@ -67,10 +67,61 @@ service cloud.firestore {
         request.auth.token.email == 'agreenday83@gmail.com';
     }
 
+    function parseTwoDigits(s) {
+      return s[0] == '0' ? int(s[1:2]) : int(s);
+    }
+
+    function isValidInitialTrialDate(dateStr) {
+      return dateStr is string &&
+        dateStr.matches('^\\d{4}-\\d{2}-\\d{2}$') &&
+        timestamp.date(
+          int(dateStr[0:4]),
+          parseTwoDigits(dateStr[5:7]),
+          parseTwoDigits(dateStr[8:10])
+        ) >= request.time - duration.value(1, 'd') &&
+        timestamp.date(
+          int(dateStr[0:4]),
+          parseTwoDigits(dateStr[5:7]),
+          parseTwoDigits(dateStr[8:10])
+        ) <= request.time + duration.value(16, 'd');
+    }
+
+    function isValidStrElem(arr, idx, maxItemLen) {
+      return arr.size() <= idx || (arr[idx] is string && arr[idx].size() <= maxItemLen);
+    }
+
     function isValidStringList(arr, maxLen, maxItemLen) {
       return arr is list &&
         arr.size() <= maxLen &&
-        (arr.size() == 0 || (arr[0] is string && arr[0].size() <= maxItemLen));
+        isValidStrElem(arr, 0, maxItemLen) &&
+        isValidStrElem(arr, 1, maxItemLen) &&
+        isValidStrElem(arr, 2, maxItemLen) &&
+        isValidStrElem(arr, 3, maxItemLen) &&
+        isValidStrElem(arr, 4, maxItemLen) &&
+        isValidStrElem(arr, 5, maxItemLen) &&
+        isValidStrElem(arr, 6, maxItemLen) &&
+        isValidStrElem(arr, 7, maxItemLen) &&
+        isValidStrElem(arr, 8, maxItemLen) &&
+        isValidStrElem(arr, 9, maxItemLen) &&
+        (arr.size() == 0 || (arr[arr.size() - 1] is string && arr[arr.size() - 1].size() <= maxItemLen));
+    }
+
+    function serviceRequestsMatch(a, b) {
+      return a.id == b.id &&
+        a.passId == b.passId &&
+        a.roomId == b.roomId &&
+        a.roomNumber == b.roomNumber &&
+        a.sender == b.sender &&
+        a.category == b.category &&
+        a.title == b.title &&
+        a.details == b.details &&
+        a.priority == b.priority &&
+        a.status == b.status &&
+        a.staffReply == b.staffReply &&
+        a.handledBy == b.handledBy &&
+        a.staffRead == b.staffRead &&
+        a.guestReadReply == b.guestReadReply &&
+        a.ownerUid == b.ownerUid;
     }
 
     // ==================== Entity Validation Blueprints ====================
@@ -170,7 +221,9 @@ service cloud.firestore {
       ]) &&
       data.keys().hasOnly([
         'adminPasswordHash', 'devPasswordHash', 'licenseActive',
-        'licenseExpiryDate', 'taxPercent', 'playConfig', 'ownerUid', 'updatedAt'
+        'licenseExpiryDate', 'taxPercent', 'playConfig',
+        'trustedBrowsers', 'revokedBrowserIds', 'minTrustEpoch',
+        'ownerUid', 'updatedAt'
       ]) &&
       data.adminPasswordHash is string && data.adminPasswordHash.size() >= 10 && data.adminPasswordHash.size() <= 300 &&
       data.devPasswordHash is string && data.devPasswordHash.size() <= 300 &&
@@ -178,6 +231,9 @@ service cloud.firestore {
       data.licenseExpiryDate is string &&
       (data.licenseExpiryDate == '' || data.licenseExpiryDate.matches('^\\d{4}-\\d{2}-\\d{2}$')) &&
       (!('taxPercent' in data) || (data.taxPercent is number && data.taxPercent >= 0 && data.taxPercent <= 100)) &&
+      (!('trustedBrowsers' in data) || isValidStringList(data.trustedBrowsers, 20, 220)) &&
+      (!('revokedBrowserIds' in data) || isValidStringList(data.revokedBrowserIds, 50, 100)) &&
+      (!('minTrustEpoch' in data) || (data.minTrustEpoch is int && data.minTrustEpoch >= 0 && data.minTrustEpoch <= 1000000)) &&
       isValidPlayConfig(data.playConfig) &&
       isValidId(data.ownerUid) &&
       data.updatedAt is timestamp;
@@ -590,7 +646,7 @@ service cloud.firestore {
             isValidHotelPrivate(incoming()) &&
             incoming().ownerUid == request.auth.uid &&
             incoming().licenseActive == true &&
-            incoming().licenseExpiryDate.matches('^\\d{4}-\\d{2}-\\d{2}$') &&
+            isValidInitialTrialDate(incoming().licenseExpiryDate) &&
             incoming().updatedAt == request.time &&
             !exists(hotelConfigPath(hotelId, 'private')) &&
             existsAfter(hotelRootPath(hotelId)) &&
@@ -606,12 +662,15 @@ service cloud.firestore {
             incoming().updatedAt == request.time && (
               (
                 isHotelOwner(hotelId) && (
-                  incoming().diff(existing()).affectedKeys().hasOnly([
-                    'hotelName', 'hotelPhone', 'hotelPhone1', 'hotelPhone2', 'hotelPhone3',
-                    'hotelAddress', 'hotelEmail', 'hotelMapUrl', 'hotelLogo',
-                    'hotelBarcode', 'hotelLocationQr', 'carouselTexts', 'carouselImages',
-                    'employeeNames', 'expenseCategories', 'hideLoginButton', 'hideServicesButton', 'serviceRoomNumbers', 'nextRowCounter', 'updatedAt'
-                  ]) || (
+                  (
+                    incoming().diff(existing()).affectedKeys().hasOnly([
+                      'hotelName', 'hotelPhone', 'hotelPhone1', 'hotelPhone2', 'hotelPhone3',
+                      'hotelAddress', 'hotelEmail', 'hotelMapUrl', 'hotelLogo',
+                      'hotelBarcode', 'hotelLocationQr', 'carouselTexts', 'carouselImages',
+                      'employeeNames', 'expenseCategories', 'hideLoginButton', 'hideServicesButton', 'serviceRoomNumbers', 'nextRowCounter', 'updatedAt'
+                    ]) &&
+                    incoming().nextRowCounter >= existing().nextRowCounter
+                  ) || (
                     incoming().diff(existing()).affectedKeys().hasOnly([
                       'isExpired', 'isActivated', 'expiryMessage', 'updatedAt'
                     ]) &&
@@ -638,7 +697,9 @@ service cloud.firestore {
               (
                 isHotelOwner(hotelId) &&
                 incoming().diff(existing()).affectedKeys().hasOnly([
-                  'adminPasswordHash', 'playConfig', 'taxPercent', 'updatedAt'
+                  'adminPasswordHash', 'playConfig', 'taxPercent',
+                  'trustedBrowsers', 'revokedBrowserIds', 'minTrustEpoch',
+                  'updatedAt'
                 ])
               ) || (
                 isSystemDeveloper() &&
@@ -770,7 +831,11 @@ service cloud.firestore {
           incoming().id == logId &&
           incoming().ownerUid == get(hotelRootPath(hotelId)).data.ownerUid &&
           incoming().createdAt == request.time && (
-            (isHotelStaff(hotelId) && incoming().category in ['checkin', 'extend', 'checkout', 'booking']) ||
+            (
+              isHotelStaff(hotelId) &&
+              incoming().category in ['checkin', 'extend', 'checkout', 'booking'] &&
+              (incoming().actorRole == 'EMP' || isHotelOwner(hotelId))
+            ) ||
             (isSystemDeveloper() && incoming().category == 'license')
           );
         allow update, delete: if false;
@@ -880,7 +945,11 @@ service cloud.firestore {
                 incoming().roomId == get(hotelGuestPassPath(hotelId, passId)).data.roomId &&
                 incoming().roomNumber == get(hotelGuestPassPath(hotelId, passId)).data.roomNumber &&
                 incoming().ownerUid == get(hotelGuestPassPath(hotelId, passId)).data.ownerUid &&
-                existsAfter(/databases/$(database)/documents/hotels/$(hotelId)/service_requests/$(requestId))
+                existsAfter(/databases/$(database)/documents/hotels/$(hotelId)/service_requests/$(requestId)) &&
+                serviceRequestsMatch(
+                  incoming(),
+                  getAfter(/databases/$(database)/documents/hotels/$(hotelId)/service_requests/$(requestId)).data
+                )
               )
             );
           allow update: if isValidId(hotelId) && isValidId(passId) && isValidId(requestId) &&
@@ -940,7 +1009,11 @@ service cloud.firestore {
               incoming().roomId == get(hotelGuestPassPath(hotelId, incoming().passId)).data.roomId &&
               incoming().roomNumber == get(hotelGuestPassPath(hotelId, incoming().passId)).data.roomNumber &&
               incoming().ownerUid == get(hotelGuestPassPath(hotelId, incoming().passId)).data.ownerUid &&
-              existsAfter(/databases/$(database)/documents/hotels/$(hotelId)/guest_passes/$(incoming().passId)/tickets/$(requestId))
+              existsAfter(/databases/$(database)/documents/hotels/$(hotelId)/guest_passes/$(incoming().passId)/tickets/$(requestId)) &&
+              serviceRequestsMatch(
+                incoming(),
+                getAfter(/databases/$(database)/documents/hotels/$(hotelId)/guest_passes/$(incoming().passId)/tickets/$(requestId)).data
+              )
             )
           );
         allow update: if isValidId(hotelId) && isValidId(requestId) &&

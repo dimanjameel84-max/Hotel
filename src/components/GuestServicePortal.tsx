@@ -29,7 +29,7 @@ import {
   verifyGuestPassByRoomAndCode,
 } from '../lib/guestServices';
 import { useI18n } from '../lib/i18n';
-import { SoundFX } from '../lib/utils';
+import { formatTimeShort, SoundFX } from '../lib/utils';
 import type {
   GuestPassRecord,
   ServiceRequestCategory,
@@ -83,14 +83,6 @@ export function getServiceCategoryIcon(cat: ServiceRequestCategory, cls = 'w-4 h
       return <DoorOpen className={cls} />;
     default:
       return <MoreHorizontal className={cls} />;
-  }
-}
-
-function formatTimeShort(ms: number): string {
-  try {
-    return new Date(ms).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
-  } catch {
-    return '';
   }
 }
 

@@ -11,6 +11,7 @@ import {
 } from '../lib/licenseDuration';
 import { extractFriendlyErrorMessage, SoundFX } from '../lib/utils';
 import type { AppStateResponse } from '../types';
+import { GoogleLogoIcon } from './ShellComponents';
 
 interface Props {
   open: boolean;
@@ -181,9 +182,10 @@ export const DeveloperModal: React.FC<Props> = ({
                 type="button"
                 disabled={busy}
                 onClick={handleGoogleSignIn}
-                className="btn-grad-primary w-full min-h-[44px] text-sm font-bold disabled:opacity-60"
+                className="btn-grad-primary w-full min-h-[44px] text-sm font-bold disabled:opacity-60 inline-flex items-center justify-center gap-2.5"
               >
-                {t.welcomeGoogleBtn}
+                <GoogleLogoIcon className="w-5 h-5" />
+                <span>{t.welcomeGoogleBtn}</span>
               </button>
             </div>
           ) : !isDeveloper ? (
@@ -204,9 +206,10 @@ export const DeveloperModal: React.FC<Props> = ({
                 type="button"
                 disabled={busy}
                 onClick={handleSwitchDeveloperAccount}
-                className="btn-grad-primary w-full min-h-[44px] text-sm font-bold disabled:opacity-60"
+                className="btn-grad-primary w-full min-h-[44px] text-sm font-bold disabled:opacity-60 inline-flex items-center justify-center gap-2.5"
               >
-                {t.devSwitchAccountBtn}
+                <GoogleLogoIcon className="w-5 h-5" />
+                <span>{t.devSwitchAccountBtn}</span>
               </button>
             </div>
           ) : !verified ? (
@@ -218,9 +221,10 @@ export const DeveloperModal: React.FC<Props> = ({
                 type="button"
                 disabled={busy}
                 onClick={handleSwitchDeveloperAccount}
-                className="btn-grad-secondary w-full min-h-[42px] text-xs font-bold disabled:opacity-60"
+                className="btn-grad-secondary w-full min-h-[42px] text-xs font-bold disabled:opacity-60 inline-flex items-center justify-center gap-2"
               >
-                {t.devSwitchAccountBtn}
+                <GoogleLogoIcon className="w-4 h-4" />
+                <span>{t.devSwitchAccountBtn}</span>
               </button>
             </div>
           ) : (

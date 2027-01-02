@@ -246,6 +246,24 @@ export interface PublicStateResponse extends HotelBrandInfo {
   appWebUrl?: string;
 }
 
+export interface TrustedBrowserInfo {
+  deviceId: string;
+  epoch: number;
+  savedAt: number;
+  lastVerifiedAt: number;
+  label: string;
+  accounts: Array<{ role: UserRole; name: string }>;
+  isCurrent?: boolean;
+}
+
+export interface TrustedBrowsersResponse {
+  currentDeviceId: string;
+  minTrustEpoch: number;
+  revokedBrowserIds: string[];
+  browsers: TrustedBrowserInfo[];
+  canManage: boolean;
+}
+
 export interface CheckoutReportRoomRow {
   room: string;
   count: number;

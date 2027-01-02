@@ -1,6 +1,10 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { FileOutput, Printer, ScrollText, Search, Trash2, X } from 'lucide-react';
 import { getI18nForLang, useI18n } from '../lib/i18n';
+import {
+  getLocalFirstDayOfMonthIso as firstDayOfMonthIso,
+  getLocalTodayIso as todayIso,
+} from '../lib/utils';
 import type {
   EmployeePublic,
   ExpenseRecord,
@@ -31,15 +35,6 @@ interface VouchersModalProps {
   onExport?: (payload: PrintPayload) => void;
   onShare?: (payload: PrintPayload, opts?: { fileName?: string; whatsappPhone?: string }) => void;
   showAlert: (title: string, msg: string, tone: 'info' | 'success' | 'warn' | 'error') => void;
-}
-
-function todayIso(): string {
-  return new Date().toISOString().slice(0, 10);
-}
-
-function firstDayOfMonthIso(): string {
-  const d = new Date();
-  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-01`;
 }
 
 export const VouchersModal: React.FC<VouchersModalProps> = ({

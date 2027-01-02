@@ -4,18 +4,34 @@
 
 ## تشغيل المشروع على حساب جديد (صفر بيانات)
 
-عند رفع هذا المشروع كملف ZIP إلى حساب جديد لإنشاء فندق مستقل:
+1. انسخ `firebase-applet-config.example.json` إلى `firebase-applet-config.json` (يبدأ بقيمة `"projectId": "remixed-project-id"` منفصلة عن أي مشروع سابق).
+2. أنشئ مشروعاً وقاعدة بيانات Firebase جديدة، ثم حدّث القيم داخل `firebase-applet-config.json` وانشر `firestore.rules`.
+3. بعد التشغيل الأول سيفتح التطبيق على شاشة **«إعداد الفندق»** بصلاحية تشغيل مبدئية مدتها **15 يوماً** (مقيّدة الآن أيضاً في قواعد الأمان `firestore.rules`).
 
-1. **نسخة مفصولة جاهزة**: يحتوي `firebase-applet-config.json` على القيمة الافتراضية `"projectId": "remixed-project-id"` بحيث يبدأ التطبيق مفصولاً تماماً عن أي قاعدة بيانات سابقة.
-2. **عند الإنشاء لأول مرة في الحساب الجديد، اطلب تنفيذ هذا الأمر مباشرة**:
-   > أنشئ واربط مشروع وقاعدة بيانات Firebase جديدة لهذا الحساب بدلاً من الموجودة في firebase-applet-config.json وانشر firestore.rules
-3. سيتم إنشاء مشروع وقاعدة بيانات Firebase مستقلة للحساب الجديد وتحديث `firebase-applet-config.json` ونشر `firestore.rules` تلقائياً، ليفتح التطبيق على شاشة **«إعداد الفندق»** بصلاحية تشغيل مبدئية مدتها **15 يوماً**.
+> **ملاحظة:** ملف `firebase-applet-config.json` الحالي محفوظ كما هو كي لا ينفصل التطبيق عن المشروع القائم `hotel-system-t1983`.
 
-## التشغيل المحلي
+## متغيرات البيئة (`.env`)
+
+راجع ملف `.env.example` لمعرفة كافة المتغيرات المتاحة:
+- `PORT`: منفذ الخادم (افتراضياً `3000`).
+- `NODE_ENV`: `development` أو `production`.
+- `TRUST_PROXY_HOPS`: عدد طبقات البروكسي الموثوقة (افتراضياً `1` في الإنتاج).
+- `ALLOWED_HOSTS`: النطاقات المسموحة لخادم التطوير Vite مفصولة بفواصل.
+- `TWA_PACKAGE_NAME` و `TWA_SHA256_FINGERPRINTS`: إعدادات Google Play TWA لمسار `/.well-known/assetlinks.json` (في الإنتاج يرجع المسار `503` إذا لم تُضبط البصمة ما لم يُفعّل `ASSETLINKS_ALLOW_PLACEHOLDER=true`).
+
+## التشغيل المحلي والفحص
 
 1. تثبيت الحزم:
    `npm install`
 2. تشغيل الخادم:
    `npm run dev`
-3. فحص البناء والأنواع وقواعد الأمان:
-   `npm run build && npm run lint && npx eslint firestore.rules`
+3. فحص الأنواع وقواعد الأمان:
+   `npm run lint:all`
+4. بناء الإنتاج وتشغيله:
+   `npm run build && npm start`
+5. تشغيل اختبارات المنطق:
+   `npm test`
+
+## التوثيق الأمني
+
+راجع [security_spec.md](./security_spec.md) لمعرفة جميع ثوابت الأمان المطبّقة وخطة التحسينات المستقبلية التي تتطلب تحديث مجلد `src/`.

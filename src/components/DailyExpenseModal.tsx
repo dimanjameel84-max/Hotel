@@ -10,7 +10,7 @@ import {
   recordPinSuccess,
   usePinAttemptStatus,
 } from '../lib/pinAttemptLimiter';
-import { extractFriendlyErrorMessage, SoundFX } from '../lib/utils';
+import { extractFriendlyErrorMessage, getLocalTodayIso as todayIso, SoundFX } from '../lib/utils';
 import type { EmployeePublic, HotelBrandInfo, UserRole, VoucherRecord } from '../types';
 import type { PrintPayload } from './PrintSheet';
 
@@ -24,10 +24,6 @@ interface DailyExpenseModalProps {
   onExpenseRecorded: (nextCategories: string[]) => void;
   onPrint: (payload: PrintPayload) => void;
   showAlert: (title: string, msg: string, tone: 'info' | 'success' | 'warn' | 'error') => void;
-}
-
-function todayIso(): string {
-  return new Date().toISOString().slice(0, 10);
 }
 
 export const DailyExpenseModal: React.FC<DailyExpenseModalProps> = ({

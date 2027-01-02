@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import { hashPin, verifyPin } from './crypto.ts';
 import {
   FOURTH_ATTEMPT_COOLDOWN_SEC,
   getPinAttemptStatus,
@@ -9,6 +10,15 @@ import {
   resetPinAttemptsForScope,
   THIRD_ATTEMPT_COOLDOWN_SEC,
 } from './pinAttemptLimiter.ts';
+import {
+  buildUpdatedTrustedBrowserRecord,
+  hasTrustedAccountForRole,
+  isRevokedByCentralRecord,
+  isTrustedBrowserRecordValid,
+  parseAndValidateTrustedBrowserRecord,
+  parseTrustedBrowserEntry,
+  serializeTrustedBrowserEntry,
+} from './sessionPersistence.ts';
 
 test('PIN attempt limiter enforces 2 normal, 3rd=20s, 4th=35s, then blocked', () => {
   resetAllPinAttempts();
@@ -92,3 +102,183 @@ test('PIN attempts are isolated per employee and per scope', () => {
   resetPinAttemptsForScope('verify');
   assert.equal(getPinAttemptStatus('login', 'emp1', base + 300).isCoolingDown, true);
 });
+
+test('trusted browser record binds strictly to deviceId, hotelId, uid, role, and account name', () => {
+  const devA = 'dev_0123456789abcdef';
+  const devB = 'dev_fedcba9876543210';
+  const now = 1_700_000_000_000;
+
+  // Save Admin on browser A
+  let rec = buildUpdatedTrustedBrowserRecord(null, {
+    deviceId: devA,
+    hotelId: 'hotel_1',
+    uid: 'uid_owner_1',
+    email: 'owner@hotel1.com',
+    role: 'ADMIN',
+    name: 'Admin',
+    epoch: 1,
+    now,
+  });
+
+  // Valid for same browser/hotel/uid/role
+  assert.equal(
+    isTrustedBrowserRecordValid(rec, {
+      deviceId: devA,
+      hotelId: 'hotel_1',
+      uid: 'uid_owner_1',
+      role: 'ADMIN',
+      name: 'Admin',
+    }),
+    true
+  );
+
+  // Denied for new/unregistered browser B
+  assert.equal(
+    isTrustedBrowserRecordValid(rec, {
+      deviceId: devB,
+      hotelId: 'hotel_1',
+      uid: 'uid_owner_1',
+      role: 'ADMIN',
+      name: 'Admin',
+    }),
+    false
+  );
+
+  // Denied for different hotel
+  assert.equal(
+    isTrustedBrowserRecordValid(rec, {
+      deviceId: devA,
+      hotelId: 'hotel_2',
+      uid: 'uid_owner_1',
+      role: 'ADMIN',
+      name: 'Admin',
+    }),
+    false
+  );
+
+  // Denied for different Google uid
+  assert.equal(
+    isTrustedBrowserRecordValid(rec, {
+      deviceId: devA,
+      hotelId: 'hotel_1',
+      uid: 'uid_other',
+      role: 'ADMIN',
+      name: 'Admin',
+    }),
+    false
+  );
+
+  // Employee cannot piggyback on Admin-only trust
+  assert.equal(hasTrustedAccountForRole(rec, 'EMP', 'Ali'), false);
+
+  // Add Employee Ali on same browser without wiping Admin
+  rec = buildUpdatedTrustedBrowserRecord(rec, {
+    deviceId: devA,
+    hotelId: 'hotel_1',
+    uid: 'uid_owner_1',
+    role: 'EMP',
+    name: 'Ali',
+    epoch: 1,
+    now: now + 5000,
+  });
+  assert.equal(hasTrustedAccountForRole(rec, 'ADMIN', 'Admin'), true);
+  assert.equal(hasTrustedAccountForRole(rec, 'EMP', 'Ali'), true);
+  assert.equal(hasTrustedAccountForRole(rec, 'EMP', 'Omar'), false);
+
+  // No plaintext passwords/hashes ever stored in serialized trust record
+  const raw = JSON.stringify(rec);
+  assert.equal(raw.includes('password'), false);
+  assert.equal(raw.includes('pbkdf2'), false);
+  assert.equal(parseAndValidateTrustedBrowserRecord(raw)?.accounts.length, 2);
+
+  // Corrupted or tampered local JSON is rejected
+  assert.equal(parseAndValidateTrustedBrowserRecord('{broken'), null);
+  assert.equal(parseAndValidateTrustedBrowserRecord(JSON.stringify({ ...rec, deviceId: 'bad' })), null);
+  assert.equal(parseAndValidateTrustedBrowserRecord(JSON.stringify({ ...rec, version: 99 })), null);
+});
+
+test('central revocation invalidates trusted browser via revokedBrowserIds or minTrustEpoch', () => {
+  const devA = 'dev_0123456789abcdef';
+  const rec = buildUpdatedTrustedBrowserRecord(null, {
+    deviceId: devA,
+    hotelId: 'hotel_1',
+    uid: 'uid_1',
+    role: 'ADMIN',
+    name: 'Admin',
+    epoch: 1,
+    now: 1_700_000_000_000,
+  });
+
+  // Not revoked initially
+  assert.equal(
+    isRevokedByCentralRecord(rec, { trustedBrowsers: [], revokedBrowserIds: [], minTrustEpoch: 1 }),
+    false
+  );
+
+  // Revoked explicitly by deviceId
+  assert.equal(
+    isRevokedByCentralRecord(rec, { revokedBrowserIds: [devA], minTrustEpoch: 0 }),
+    true
+  );
+
+  // Revoked globally by bumped minTrustEpoch
+  assert.equal(
+    isRevokedByCentralRecord(rec, { revokedBrowserIds: [], minTrustEpoch: 2 }),
+    true
+  );
+
+  // Stale epoch rejected when server has higher epoch entry for same device (re-trust after revoke)
+  const newerEntry = serializeTrustedBrowserEntry({
+    deviceId: devA,
+    epoch: 2,
+    savedAt: 1_700_000_010_000,
+    lastVerifiedAt: 1_700_000_020_000,
+    label: 'Chrome / Windows',
+    accounts: [{ role: 'ADMIN', name: 'Admin' }],
+  });
+  assert.equal(
+    isRevokedByCentralRecord(rec, { trustedBrowsers: [newerEntry], revokedBrowserIds: [], minTrustEpoch: 0 }),
+    true
+  );
+
+  // Round-trip serialization preserves label and Arabic employee names within 220 char bound
+  const entry = serializeTrustedBrowserEntry({
+    deviceId: devA,
+    epoch: 3,
+    savedAt: 1_700_000_010_000,
+    lastVerifiedAt: 1_700_000_020_000,
+    label: 'Chrome / Android',
+    accounts: [
+      { role: 'ADMIN', name: 'Admin' },
+      { role: 'EMP', name: 'أحمد' },
+    ],
+  });
+  assert.equal(entry.length <= 220, true);
+  const parsed = parseTrustedBrowserEntry(entry);
+  assert.equal(parsed?.deviceId, devA);
+  assert.equal(parsed?.epoch, 3);
+  assert.equal(parsed?.label, 'Chrome / Android');
+  assert.deepEqual(parsed?.accounts, [
+    { role: 'ADMIN', name: 'Admin' },
+    { role: 'EMP', name: 'أحمد' },
+  ]);
+});
+
+test('offline PIN verification uses salted PBKDF2 hash and rejects wrong or empty PINs', async () => {
+  const adminHash = await hashPin('4829');
+  const empHash = await hashPin('7315');
+
+  assert.equal(adminHash.startsWith('pbkdf2$'), true);
+  assert.equal(adminHash.includes('4829'), false);
+
+  // Admin accepts Admin PIN only; Employee accepts Employee PIN only
+  assert.equal(await verifyPin(adminHash, '4829'), true);
+  assert.equal(await verifyPin(adminHash, '7315'), false);
+  assert.equal(await verifyPin(adminHash, '0000'), false);
+  assert.equal(await verifyPin(adminHash, ''), false);
+
+  assert.equal(await verifyPin(empHash, '7315'), true);
+  assert.equal(await verifyPin(empHash, '4829'), false);
+  assert.equal(await verifyPin(empHash, ''), false);
+});
+

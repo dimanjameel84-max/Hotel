@@ -14,7 +14,7 @@ import {
   updateServiceRequestStatusAndReply,
 } from '../lib/guestServices';
 import { useI18n } from '../lib/i18n';
-import { SoundFX } from '../lib/utils';
+import { formatTimeShort, SoundFX } from '../lib/utils';
 import type { ServiceRequestRecord, ServiceRequestStatus } from '../types';
 import { getServiceCategoryIcon, getServiceCategoryLabel } from './GuestServicePortal';
 
@@ -29,14 +29,6 @@ interface Props {
 }
 
 type FilterTab = 'pending' | 'in_progress' | 'done' | 'all';
-
-function formatTimeShort(ms: number): string {
-  try {
-    return new Date(ms).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
-  } catch {
-    return '';
-  }
-}
 
 export const ServiceRequestsModal: React.FC<Props> = ({
   open,

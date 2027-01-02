@@ -2,5 +2,5 @@
   "name": "RTM لإدارة الفنادق",
   "description": "نظام متكامل لإدارة الفنادق والغرف والحجوزات والفواتير مهيأ للعمل كتطبيق أندرويد على Google Play و PWA.",
   "requestFramePermissions": [],
-  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+  "majorCapabilities": []
 }

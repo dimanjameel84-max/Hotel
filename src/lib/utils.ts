@@ -220,6 +220,19 @@ export function getLocalTodayIso(): string {
   return `${y}-${m}-${day}`;
 }
 
+export function getLocalFirstDayOfMonthIso(): string {
+  const d = new Date();
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-01`;
+}
+
+export function formatTimeShort(ms: number): string {
+  try {
+    return new Date(ms).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+  } catch {
+    return '';
+  }
+}
+
 export function getRoomDueStatus(
   room: Pick<RoomData, 'status' | 'toDate'>,
   todayIso?: string

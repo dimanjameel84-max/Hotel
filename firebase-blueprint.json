@@ -177,6 +177,9 @@
         "licenseExpiryDate": { "type": "string", "maxLength": 20 },
         "taxPercent": { "type": "number" },
         "playConfig": { "type": "object" },
+        "trustedBrowsers": { "type": "array", "items": { "type": "string", "maxLength": 220 } },
+        "revokedBrowserIds": { "type": "array", "items": { "type": "string", "maxLength": 100 } },
+        "minTrustEpoch": { "type": "integer" },
         "ownerUid": {
           "type": "string",
           "minLength": 1,

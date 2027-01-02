@@ -281,6 +281,9 @@ export interface OfflineAuthCache {
     salary?: number;
     accessRole?: 'full' | 'reception' | 'housekeeping' | 'accountant';
   }>;
+  licenseActive?: boolean;
+  licenseExpiryDate?: string;
+  ownerUid?: string;
   updatedAt: number;
 }
 

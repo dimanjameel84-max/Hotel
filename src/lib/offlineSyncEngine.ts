@@ -59,12 +59,14 @@ export type OperationExecutor = (
 ) => Promise<void>;
 export type MediaUploader = (rec: OfflineMediaRecord) => Promise<string>;
 export type AfterSyncCallback = (hotelId: string, syncedCount: number) => Promise<void> | void;
+export type ReconnectCallback = (hotelId: string) => Promise<void> | void;
 
 const listeners = new Set<(state: OfflineSyncSnapshot) => void>();
 let activeHotelId = '';
 let executor: OperationExecutor | null = null;
 let mediaUploader: MediaUploader | null = null;
 let afterSyncCallback: AfterSyncCallback | null = null;
+let reconnectCallback: ReconnectCallback | null = null;
 
 let isOnline = typeof navigator !== 'undefined' ? navigator.onLine : true;
 let serverReachable = isOnline;
@@ -160,10 +162,12 @@ export function registerOfflineSyncHandlers(handlers: {
   executeOp: OperationExecutor;
   uploadMedia?: MediaUploader;
   onAfterSync?: AfterSyncCallback;
+  onReconnect?: ReconnectCallback;
 }): void {
   executor = handlers.executeOp;
   mediaUploader = handlers.uploadMedia || null;
   afterSyncCallback = handlers.onAfterSync || null;
+  reconnectCallback = handlers.onReconnect || null;
 }
 
 export async function setOfflineSyncHotel(hotelId: string): Promise<void> {
@@ -192,6 +196,9 @@ export async function initOfflineSyncEngine(): Promise<void> {
     onOnlineHandler = () => {
       isOnline = true;
       emit();
+      if (reconnectCallback && activeHotelId) {
+        void Promise.resolve(reconnectCallback(activeHotelId)).catch(() => {});
+      }
       void triggerSync('browser-online');
     };
     onOfflineHandler = () => {
@@ -206,6 +213,9 @@ export async function initOfflineSyncEngine(): Promise<void> {
     // Trigger automatic sync immediately when tab returns to foreground with retryable work
     onVisibilityHandler = () => {
       if (document.visibilityState !== 'visible') return;
+      if (reconnectCallback && activeHotelId && typeof navigator !== 'undefined' && navigator.onLine) {
+        void Promise.resolve(reconnectCallback(activeHotelId)).catch(() => {});
+      }
       const now = Date.now();
       const hasWork =
         operations.some((o) => shouldRetryOp(o, now)) || unsyncedMediaCount > 0;

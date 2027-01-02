@@ -93,6 +93,7 @@ import {
   AlertModal,
   type AlertState,
   AppUpdateNotification,
+  GoogleLogoIcon,
   HotelIconImg,
   LanguageSwitcherButton,
   OfflineIndicator,
@@ -388,7 +389,7 @@ export default function App() {
         }
       }
 
-      const [pub, gStatus] = await Promise.all([
+      const [pub, gStatus, trustStatus] = await Promise.all([
         api.getPublicState(),
         authHelpers.getCurrentGoogleAuthStatus().catch(() => ({
           signedIn: false,
@@ -397,12 +398,20 @@ export default function App() {
           displayName: '',
           authorized: false,
         })),
+        authHelpers.getTrustedBrowserStatus().catch(() => ({
+          trusted: false,
+          hotelId: '',
+          email: '',
+          deviceId: '',
+          accounts: [],
+        })),
       ]);
-      setGoogleAuth({
-        signedIn: gStatus.signedIn,
-        email: gStatus.email,
-        authorized: gStatus.authorized,
-      });
+      const isOfflineNow = typeof navigator !== 'undefined' && !navigator.onLine;
+      const effectiveGoogleAuth =
+        !gStatus.authorized && isOfflineNow && trustStatus.trusted
+          ? { signedIn: true, email: trustStatus.email || '', authorized: true }
+          : { signedIn: gStatus.signedIn, email: gStatus.email, authorized: gStatus.authorized };
+      setGoogleAuth(effectiveGoogleAuth);
       setPublicState(pub);
       if (pub.isExpired) {
         const curLang = getSavedLanguage();
@@ -411,16 +420,26 @@ export default function App() {
           pub.message ? translateBackendMessage(pub.message, curLang) : curT.expiredDefaultMsg
         );
         setView('expired');
-      } else if (pub.needsAuth) {
+      } else if (pub.needsAuth && !(isOfflineNow && trustStatus.trusted)) {
         setView('welcome');
-      } else if (!pub.isSetup) {
+      } else if (!pub.isSetup && !(isOfflineNow && trustStatus.trusted)) {
         setSetupShowcaseDismissed(false);
         setView('setup');
       } else {
         setSetupShowcaseDismissed(true);
-        setView(opts?.afterLogout ? 'login' : 'public');
+        setView(opts?.afterLogout || (isOfflineNow && trustStatus.trusted) ? 'login' : 'public');
       }
     } catch {
+      const isOfflineNow = typeof navigator !== 'undefined' && !navigator.onLine;
+      if (isOfflineNow) {
+        const trustStatus = await authHelpers.getTrustedBrowserStatus().catch(() => null);
+        if (trustStatus?.trusted) {
+          setGoogleAuth({ signedIn: true, email: trustStatus.email || '', authorized: true });
+          setSetupShowcaseDismissed(true);
+          setView('login');
+          return;
+        }
+      }
       setView('welcome');
     }
   }, []);
@@ -1411,9 +1430,10 @@ export default function App() {
                   type="button"
                   disabled={busy}
                   onClick={() => handleGoogleConnect(false)}
-                  className="btn-grad-primary w-full py-3 text-sm font-extrabold min-h-[46px]"
+                  className="btn-grad-primary w-full py-3 text-sm font-extrabold min-h-[46px] inline-flex items-center justify-center gap-2.5"
                 >
-                  {t.welcomeGoogleBtn}
+                  <GoogleLogoIcon className="w-5 h-5" />
+                  <span>{t.welcomeGoogleBtn}</span>
                 </button>
               </div>
             </div>
@@ -1459,9 +1479,10 @@ export default function App() {
                       type="button"
                       disabled={busy}
                       onClick={() => handleGoogleConnect(googleAuth.signedIn)}
-                      className="btn-grad-secondary px-3 py-1.5 text-xs font-bold"
+                      className="btn-grad-secondary px-3 py-1.5 text-xs font-bold inline-flex items-center justify-center gap-2"
                     >
-                      {googleAuth.signedIn ? t.setupChangeAccount : t.setupLinkGoogle}
+                      <GoogleLogoIcon className="w-4 h-4" />
+                      <span>{googleAuth.signedIn ? t.setupChangeAccount : t.setupLinkGoogle}</span>
                     </button>
                   </div>
                 </div>
@@ -1601,9 +1622,10 @@ export default function App() {
                     type="button"
                     disabled={busy}
                     onClick={() => handleGoogleConnect(false)}
-                    className="btn-grad-primary w-full py-2.5 text-sm min-h-[46px]"
+                    className="btn-grad-primary w-full py-2.5 text-sm min-h-[46px] inline-flex items-center justify-center gap-2.5"
                   >
-                    {t.welcomeGoogleBtn}
+                    <GoogleLogoIcon className="w-5 h-5" />
+                    <span>{t.welcomeGoogleBtn}</span>
                   </button>
                 </div>
               ) : !googleAuth.authorized ? (
@@ -1629,9 +1651,10 @@ export default function App() {
                       type="button"
                       disabled={busy}
                       onClick={() => handleGoogleConnect(true)}
-                      className="btn-grad-primary w-full py-2.5 text-sm min-h-[46px]"
+                      className="btn-grad-primary w-full py-2.5 text-sm min-h-[46px] inline-flex items-center justify-center gap-2.5"
                     >
-                      {t.loginSwitchGoogle}
+                      <GoogleLogoIcon className="w-5 h-5" />
+                      <span>{t.loginSwitchGoogle}</span>
                     </button>
                     <button
                       type="button"
@@ -2149,86 +2172,90 @@ export default function App() {
                     }`}
                   >
                     <div className="sticky top-[var(--dash-header-h,84px)] h-[calc(100dvh-var(--dash-header-h,84px))] md:static md:top-auto md:h-auto md:flex-1 flex flex-col w-full">
-                      <div
-                        className={`h-[52px] md:h-[64px] shrink-0 box-border flex items-center border-b border-white/20 ${
-                          sidebarCollapsed
-                            ? 'justify-center px-1.5 md:px-3'
-                            : 'justify-between gap-2 px-3'
-                        }`}
-                      >
-                        {!sidebarCollapsed && (
-                          <span className="text-xs font-extrabold text-white truncate">
-                            {t.dashTitle}
-                          </span>
-                        )}
-                        <button
-                          type="button"
-                          onClick={toggleSidebarCollapsed}
-                          aria-label={sidebarCollapsed ? t.sidebarExpandBtn : t.sidebarCollapseBtn}
-                          title={sidebarCollapsed ? t.sidebarExpandBtn : t.sidebarCollapseBtn}
-                          className="w-8 h-8 rounded-lg border border-white/25 bg-white/15 hover:bg-white/25 text-white inline-flex items-center justify-center shrink-0 cursor-pointer transition"
+                      <div className="shrink-0 box-border flex flex-col border-b border-white/20">
+                        {currentUser &&
+                          (sidebarCollapsed
+                            ? (() => {
+                                const fullLabel =
+                                  currentUser.role === 'ADMIN' ? t.loginAdminLabel : currentUser.name;
+                                const shortLabel =
+                                  fullLabel.trim().split(/\s+/)[0] || fullLabel.trim();
+                                return (
+                                  <div
+                                    className="sm:hidden mx-1 mt-1.5 px-0.5 h-9 box-border rounded-lg bg-white/12 border border-white/15 flex flex-col items-center justify-center gap-0.5 shrink-0 min-w-0"
+                                    title={fullLabel}
+                                    aria-label={fullLabel}
+                                  >
+                                    <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 shrink-0" />
+                                    <span className="text-[9px] font-bold text-sky-50 leading-tight text-center truncate max-w-full px-0.5">
+                                      {shortLabel}
+                                    </span>
+                                  </div>
+                                );
+                              })()
+                            : (
+                                <div className="sm:hidden mx-2 mt-2 px-2.5 h-9 box-border rounded-xl bg-white/12 border border-white/15 flex items-center gap-2 shrink-0">
+                                  <span className="w-2 h-2 rounded-full bg-emerald-400 shrink-0" />
+                                  <span className="text-xs font-bold text-sky-50 leading-snug truncate min-w-0">
+                                    {currentUser.role === 'ADMIN' ? t.loginAdminLabel : currentUser.name}
+                                  </span>
+                                </div>
+                              ))}
+                        <div
+                          className={`h-[52px] md:h-[64px] shrink-0 box-border flex items-center ${
+                            sidebarCollapsed
+                              ? 'justify-center px-1 md:px-3'
+                              : 'justify-between gap-2 px-3'
+                          }`}
                         >
-                          {isRtl ? (
-                            sidebarCollapsed ? (
-                              <PanelRightOpen className="w-4 h-4" />
-                            ) : (
-                              <PanelRightClose className="w-4 h-4" />
-                            )
-                          ) : sidebarCollapsed ? (
-                            <PanelLeftOpen className="w-4 h-4" />
-                          ) : (
-                            <PanelLeftClose className="w-4 h-4" />
+                          {!sidebarCollapsed && (
+                            <span className="text-xs font-extrabold text-white truncate">
+                              {t.dashTitle}
+                            </span>
                           )}
-                        </button>
-                      </div>
-                      {currentUser && currentUser.role === 'ADMIN' && (
-                        <div className={sidebarCollapsed ? 'px-1.5 pt-1.5 shrink-0' : 'px-2 pt-2 shrink-0 flex justify-center md:block'}>
                           <button
                             type="button"
-                            onClick={() => setView('admin')}
-                            aria-label={t.dashAdminBtn}
-                            title={t.dashAdminBtn}
-                            className={`bg-white/15 hover:bg-white/25 border border-white/25 text-white shrink-0 transition cursor-pointer rounded-xl inline-flex items-center ${
-                              sidebarCollapsed
-                                ? 'w-9 h-9 mx-auto justify-center flex'
-                                : 'w-9 h-9 justify-center md:w-full md:h-auto md:min-h-[36px] md:px-2.5 md:py-1.5 md:justify-start md:gap-2 text-xs font-bold'
+                            onClick={toggleSidebarCollapsed}
+                            aria-label={sidebarCollapsed ? t.sidebarExpandBtn : t.sidebarCollapseBtn}
+                            title={sidebarCollapsed ? t.sidebarExpandBtn : t.sidebarCollapseBtn}
+                            className={`h-9 rounded-lg border border-white/25 bg-white/15 hover:bg-white/25 text-white inline-flex items-center justify-center shrink-0 cursor-pointer transition ${
+                              sidebarCollapsed ? 'w-full md:w-9' : 'w-9'
                             }`}
                           >
-                            <UserCog className="w-4 h-4 shrink-0" />
-                            {!sidebarCollapsed && (
-                              <span className="hidden md:inline truncate">{t.dashAdminBtn}</span>
+                            {isRtl ? (
+                              sidebarCollapsed ? (
+                                <PanelRightOpen className="w-4 h-4" />
+                              ) : (
+                                <PanelRightClose className="w-4 h-4" />
+                              )
+                            ) : sidebarCollapsed ? (
+                              <PanelLeftOpen className="w-4 h-4" />
+                            ) : (
+                              <PanelLeftClose className="w-4 h-4" />
                             )}
                           </button>
                         </div>
-                      )}
-                      {currentUser &&
-                        (sidebarCollapsed
-                          ? (() => {
-                              const fullLabel =
-                                currentUser.role === 'ADMIN' ? t.loginAdminLabel : currentUser.name;
-                              const shortLabel =
-                                fullLabel.trim().split(/\s+/)[0] || fullLabel.trim();
-                              return (
-                                <div
-                                  className="sm:hidden mx-1 mt-1.5 mb-0.5 px-0.5 py-1.5 rounded-lg bg-white/12 border border-white/15 flex flex-col items-center justify-center gap-0.5 shrink-0 min-w-0"
-                                  title={fullLabel}
-                                  aria-label={fullLabel}
-                                >
-                                  <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 shrink-0" />
-                                  <span className="text-[9px] font-bold text-sky-50 leading-tight text-center truncate max-w-full px-0.5">
-                                    {shortLabel}
-                                  </span>
-                                </div>
-                              );
-                            })()
-                          : (
-                              <div className="sm:hidden mx-2 mt-2 mb-0.5 px-3 py-2 rounded-xl bg-white/12 border border-white/15 flex items-center gap-2 shrink-0">
-                                <span className="w-2 h-2 rounded-full bg-emerald-400 shrink-0" />
-                                <span className="text-xs font-bold text-sky-50 leading-snug break-words min-w-0">
-                                  {currentUser.role === 'ADMIN' ? t.loginAdminLabel : currentUser.name}
-                                </span>
-                              </div>
-                            ))}
+                        {currentUser && currentUser.role === 'ADMIN' && (
+                          <div className={sidebarCollapsed ? 'px-1 md:px-1.5 pb-1.5 shrink-0' : 'px-2 pb-2 shrink-0'}>
+                            <button
+                              type="button"
+                              onClick={() => setView('admin')}
+                              aria-label={t.dashAdminBtn}
+                              title={t.dashAdminBtn}
+                              className={`bg-white/15 hover:bg-white/25 border border-white/25 text-white shrink-0 transition cursor-pointer rounded-xl inline-flex items-center ${
+                                sidebarCollapsed
+                                  ? 'w-full md:w-9 h-9 md:mx-auto justify-center flex'
+                                  : 'w-full md:w-9 h-9 px-2.5 md:px-0 justify-start md:justify-center gap-2 md:gap-0 text-xs font-bold'
+                              }`}
+                            >
+                              <UserCog className="w-4 h-4 shrink-0" />
+                              {!sidebarCollapsed && (
+                                <span className="truncate md:hidden">{t.dashAdminBtn}</span>
+                              )}
+                            </button>
+                          </div>
+                        )}
+                      </div>
                       <div
                         className={`${
                           sidebarCollapsed ? 'pt-1.5' : 'pt-2'

@@ -1,6 +1,7 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import { CalendarDays, Check, Coins, FileOutput, Trash2, Users, X } from 'lucide-react';
 import { getI18nForLang, useI18n } from '../lib/i18n';
+import { getLocalTodayIso as todayIso } from '../lib/utils';
 import type { EmployeePublic, HotelBrandInfo, HrEntry, HrEntryKind } from '../types';
 import { ComparisonBarChart } from './FinancialCharts';
 import type { PrintPayload } from './PrintSheet';
@@ -29,10 +30,6 @@ interface StaffHrModalProps {
   onExport?: (payload: PrintPayload) => void;
   onShare?: (payload: PrintPayload, opts?: { fileName?: string; whatsappPhone?: string }) => void;
   showAlert: (title: string, msg: string, tone: 'info' | 'success' | 'warn' | 'error') => void;
-}
-
-function todayIso(): string {
-  return new Date().toISOString().slice(0, 10);
 }
 
 function calcInclusiveDays(fromStr: string, toStr: string): number {

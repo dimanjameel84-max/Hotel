@@ -1,9 +1,30 @@
 /**
- * Multi-Tenant Security Rules Adversarial Verification Matrix (Dirty Dozen)
- * Run against Firebase Emulator Suite when testing locally with @firebase/rules-unit-testing.
+ * Multi-Tenant Security Rules Adversarial Verification Matrix (Extended)
+ *
+ * Usage with Firebase Emulator Suite:
+ *   1. Install `@firebase/rules-unit-testing` (devDependency) and `firebase-tools`.
+ *   2. Start the Firestore emulator: `firebase emulators:start --only firestore`.
+ *   3. Wire each entry below to `assertFails` / `assertSucceeds` against the emulator.
+ *
+ * Note: Kept dependency-free so `tsc --noEmit` passes without requiring emulator packages.
  */
 
-export const DIRTY_DOZEN_PAYLOADS = [
+export type RulesTestCase = {
+  readonly name: string;
+  readonly operation: 'get' | 'list' | 'create' | 'update' | 'delete';
+  readonly path: string;
+  readonly query?: string;
+  readonly auth: {
+    readonly uid: string;
+    readonly email: string;
+    readonly email_verified: boolean;
+    readonly developer?: boolean;
+  } | null;
+  readonly payload?: Record<string, unknown>;
+  readonly expected: 'PERMISSION_DENIED' | 'ALLOW';
+};
+
+export const DIRTY_DOZEN_PAYLOADS: readonly RulesTestCase[] = [
   {
     name: '1. Unauthenticated read on private tenant rooms',
     operation: 'get',
@@ -46,7 +67,7 @@ export const DIRTY_DOZEN_PAYLOADS = [
     name: '5. Shadow field on room update',
     operation: 'update',
     path: '/hotels/hotel_a/rooms/room_2',
-    auth: { uid: 'staff_1', email: 'staff@hotel.com', email_verified: true },
+    auth: { uid: 'staff_1', email: 'staff@hotel.example', email_verified: true },
     payload: { status: 'مشغولة', hackedFlag: true, updatedAt: 'SERVER_TIMESTAMP' },
     expected: 'PERMISSION_DENIED',
   },
@@ -54,7 +75,7 @@ export const DIRTY_DOZEN_PAYLOADS = [
     name: '6. Staff attempting to mutate room structural number/rowIndex',
     operation: 'update',
     path: '/hotels/hotel_a/rooms/room_2',
-    auth: { uid: 'staff_1', email: 'staff@hotel.com', email_verified: true },
+    auth: { uid: 'staff_1', email: 'staff@hotel.example', email_verified: true },
     payload: { number: '999', updatedAt: 'SERVER_TIMESTAMP' },
     expected: 'PERMISSION_DENIED',
   },
@@ -107,10 +128,10 @@ export const DIRTY_DOZEN_PAYLOADS = [
     expected: 'PERMISSION_DENIED',
   },
   {
-    name: '13. Removed secondary developer email attempting license renewal',
+    name: '13. Unauthorized account attempting license renewal',
     operation: 'update',
     path: '/hotels/hotel_a/config/private',
-    auth: { uid: 'sec_dev', email: 'dimanjameel84@gmail.com', email_verified: true },
+    auth: { uid: 'removed_dev', email: 'removed-dev@example.com', email_verified: true },
     payload: { licenseActive: true, licenseExpiryDate: '2030-01-01', updatedAt: 'SERVER_TIMESTAMP' },
     expected: 'PERMISSION_DENIED',
   },
@@ -136,6 +157,82 @@ export const DIRTY_DOZEN_PAYLOADS = [
     path: '/hotels/hotel_a/audit_logs/log_spoof',
     auth: { uid: 'staff_1', email: 'staff@hotel.example', email_verified: true },
     payload: { id: 'log_spoof', category: 'license', actorUid: 'staff_1', ownerUid: 'hotel_a', createdAt: 'SERVER_TIMESTAMP' },
+    expected: 'PERMISSION_DENIED',
+  },
+  {
+    name: '17. Initial setup forging far-future trial expiry date (>16 days)',
+    operation: 'create',
+    path: '/hotels/new_owner/config/private',
+    auth: { uid: 'new_owner', email: 'new@hotel.example', email_verified: true },
+    payload: { licenseActive: true, licenseExpiryDate: '2099-12-31', ownerUid: 'new_owner', updatedAt: 'SERVER_TIMESTAMP' },
+    expected: 'PERMISSION_DENIED',
+  },
+  {
+    name: '18. Non-owner staff spoofing actorRole=ADMIN in audit_logs',
+    operation: 'create',
+    path: '/hotels/hotel_a/audit_logs/log_admin_spoof',
+    auth: { uid: 'staff_1', email: 'staff@hotel.example', email_verified: true },
+    payload: {
+      id: 'log_admin_spoof',
+      action: 'تعديل حجز',
+      category: 'booking',
+      actorName: 'المدير',
+      actorRole: 'ADMIN',
+      actorUid: 'staff_1',
+      target: 'room_2',
+      details: 'spoofed role',
+      timestampDisplay: '2027-01-01 10:00',
+      ownerUid: 'hotel_a',
+      createdAt: 'SERVER_TIMESTAMP',
+    },
+    expected: 'PERMISSION_DENIED',
+  },
+  {
+    name: '19. Hotel owner attempting to roll back nextRowCounter',
+    operation: 'update',
+    path: '/hotels/hotel_a/config/public',
+    auth: { uid: 'hotel_a', email: 'owner@hotel.example', email_verified: true },
+    payload: { nextRowCounter: 2, updatedAt: 'SERVER_TIMESTAMP' },
+    expected: 'PERMISSION_DENIED',
+  },
+  {
+    name: '20. Oversized second element in carouselTexts list bypass',
+    operation: 'update',
+    path: '/hotels/hotel_a/config/public',
+    auth: { uid: 'hotel_a', email: 'owner@hotel.example', email_verified: true },
+    payload: { carouselTexts: ['ok', 'X'.repeat(500)], updatedAt: 'SERVER_TIMESTAMP' },
+    expected: 'PERMISSION_DENIED',
+  },
+  {
+    name: '21. Guest submitting mismatched ticket vs service_request batch',
+    operation: 'create',
+    path: '/hotels/hotel_a/guest_passes/pass_1/tickets/req_mismatch',
+    auth: null,
+    payload: {
+      id: 'req_mismatch',
+      passId: 'pass_1',
+      sender: 'guest',
+      category: 'cleaning',
+      title: 'تنظيف',
+      details: 'يرجى تنظيف الغرفة',
+      priority: 'normal',
+      status: 'pending',
+      staffReply: '',
+      handledBy: '',
+      staffRead: false,
+      guestReadReply: true,
+      ownerUid: 'hotel_a',
+      createdAt: 'SERVER_TIMESTAMP',
+      updatedAt: 'SERVER_TIMESTAMP',
+    },
+    expected: 'PERMISSION_DENIED',
+  },
+  {
+    name: '22. Different email with developer custom claim attempting license renewal',
+    operation: 'update',
+    path: '/hotels/hotel_a/config/private',
+    auth: { uid: 'other_dev', email: 'other@example.com', email_verified: true, developer: true },
+    payload: { licenseActive: true, licenseExpiryDate: '2035-12-31', updatedAt: 'SERVER_TIMESTAMP' },
     expected: 'PERMISSION_DENIED',
   },
 ] as const;

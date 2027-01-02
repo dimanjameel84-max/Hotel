@@ -1,5 +1,5 @@
 {
-  "name": "react-example",
+  "name": "rtm-hotel-management",
   "private": true,
   "version": "1.0.0",
   "type": "module",
@@ -9,9 +9,10 @@
     "build": "vite build && npm run build:server",
     "start": "node dist-server/server.js",
     "preview": "vite preview",
-    "clean": "rm -rf dist dist-server server.js",
+    "clean": "rm -rf dist dist-server",
     "lint": "tsc --noEmit",
     "lint:rules": "eslint firestore.rules",
+    "lint:all": "npm run lint && npm run lint:rules",
     "test": "tsx --test src/lib/*.test.ts"
   },
   "dependencies": {
@@ -33,7 +34,7 @@
     "@types/node": "^22.14.0",
     "@types/react": "^19.3.0",
     "@types/react-dom": "^19.3.0",
-    "esbuild": "^0.25.0",
+    "esbuild": "^0.28.0",
     "eslint": "^10.16.0",
     "tailwindcss": "^4.3.3",
     "tsx": "^4.21.0",

@@ -43,16 +43,8 @@ export default defineConfig(() => {
       tailwindcss(),
       VitePWA({
         registerType: 'prompt',
-        includeAssets: [
-          'favicon.ico',
-          'favicon-32x32.png',
-          'favicon-48x48.png',
-          'apple-touch-icon.png',
-          'pwa-192x192.png',
-          'pwa-256x256.png',
-          'pwa-512x512.png',
-          'pwa-maskable-512x512.png',
-        ],
+        includeManifestIcons: false,
+        includeAssets: ['favicon.ico'],
         manifest: {
           id: '/',
           name: 'RTM Hotel',
@@ -61,19 +53,18 @@ export default defineConfig(() => {
           theme_color: '#0f172a',
           background_color: '#0f172a',
           display: 'standalone',
+          display_override: ['standalone', 'minimal-ui'],
           orientation: 'any',
           dir: 'rtl',
           lang: 'ar',
           start_url: '/',
           scope: '/',
+          prefer_related_applications: false,
+          launch_handler: {
+            client_mode: 'navigate-existing',
+          },
           categories: ['business', 'productivity'],
           icons: [
-            {
-              src: '/favicon.ico',
-              sizes: '16x16 24x24 32x32 48x48 64x64 128x128 256x256',
-              type: 'image/x-icon',
-              purpose: 'any',
-            },
             {
               src: '/favicon-48x48.png',
               sizes: '48x48',
@@ -105,12 +96,57 @@ export default defineConfig(() => {
               purpose: 'maskable',
             },
           ],
+          screenshots: [
+            {
+              src: '/screenshots/desktop-wide.png',
+              sizes: '1280x720',
+              type: 'image/png',
+              form_factor: 'wide',
+              label: 'لوحة إدارة الغرف والحجوزات على سطح المكتب',
+            },
+            {
+              src: '/screenshots/mobile-narrow.png',
+              sizes: '720x1280',
+              type: 'image/png',
+              form_factor: 'narrow',
+              label: 'واجهة إدارة الفندق والغرف على الجوال',
+            },
+          ],
+          shortcuts: [
+            {
+              name: 'لوحة الغرف',
+              short_name: 'الغرف',
+              description: 'عرض وإدارة حالات الغرف والحجوزات',
+              url: '/?tab=rooms',
+              icons: [
+                {
+                  src: '/pwa-192x192.png',
+                  sizes: '192x192',
+                  type: 'image/png',
+                },
+              ],
+            },
+            {
+              name: 'لوحة الإدارة',
+              short_name: 'الإدارة',
+              description: 'التقارير المالية والمصروفات وإعدادات الفندق',
+              url: '/?tab=admin',
+              icons: [
+                {
+                  src: '/pwa-192x192.png',
+                  sizes: '192x192',
+                  type: 'image/png',
+                },
+              ],
+            },
+          ],
         },
         workbox: {
           maximumFileSizeToCacheInBytes: 5 * 1024 * 1024,
-          globPatterns: ['**/*.{js,css,html,ico,png,woff,woff2}'],
+          globPatterns: ['**/*.{js,css,html,png,woff,woff2}'],
+          globIgnores: ['**/screenshots/**'],
           ignoreURLParametersMatching: [/^v$/],
-          navigateFallbackDenylist: [/^\/api/, /^\/\.well-known/, /^\/version\.json/],
+          navigateFallbackDenylist: [/^\/api/, /^\/\.well-known/, /^\/version\.json/, /^\/healthz/],
           runtimeCaching: [
             {
               urlPattern: /^https:\/\/fonts\.googleapis\.com\/.*/i,
@@ -184,7 +220,12 @@ export default defineConfig(() => {
     server: {
       host: '0.0.0.0',
       port: 3000,
-      allowedHosts: true as const,
+      allowedHosts:
+        process.env.ALLOWED_HOSTS === '*'
+          ? true
+          : process.env.ALLOWED_HOSTS
+            ? process.env.ALLOWED_HOSTS.split(',').map((s) => s.trim()).filter(Boolean)
+            : true,
       hmr: process.env.DISABLE_HMR !== 'true',
       watch: process.env.DISABLE_HMR === 'true' ? null : {},
     },

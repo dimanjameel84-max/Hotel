@@ -4,6 +4,7 @@ import {
   ensureGoogleSignedIn,
   firestoreApi,
   getCurrentGoogleAuthStatus,
+  getTrustedBrowserStatus,
   isCurrentUserAuthorizedStaff,
   resetActiveHotelSelection,
   setActiveSessionToken,
@@ -41,6 +42,7 @@ export const authHelpers = {
   resetActiveHotelSelection,
   isCurrentUserAuthorizedStaff,
   tryRestoreSession,
+  getTrustedBrowserStatus,
   signOutGoogleAccount: firestoreApi.signOutGoogleAccount,
 };
 
@@ -49,6 +51,9 @@ export const api = {
   setupHotel: firestoreApi.setupHotel,
   login: firestoreApi.login,
   logout: firestoreApi.logout,
+  getTrustedBrowsers: firestoreApi.getTrustedBrowsers,
+  revokeTrustedBrowser: firestoreApi.revokeTrustedBrowser,
+  revokeAllTrustedBrowsers: firestoreApi.revokeAllTrustedBrowsers,
   verifyActor: firestoreApi.verifyActor,
   getState: firestoreApi.getState,
   updateAdminCredentials: firestoreApi.updateAdminCredentials,

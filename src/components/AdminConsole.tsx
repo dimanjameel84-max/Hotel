@@ -46,7 +46,9 @@ import {
   formatFloorLabel,
   generateQrPngDataUrl,
   getEffectiveLogoSrc,
+  getLocalFirstDayOfMonthIso as firstDayOfMonthIso,
   getLocalTodayIso,
+  getLocalTodayIso as todayIso,
   getRoomDueStatus,
   isSafeHttpUrl,
   normalizeBedsFormula,
@@ -65,6 +67,7 @@ import type {
   HrEntryKind,
   RoomData,
   RoomType,
+  TrustedBrowsersResponse,
   VoucherRecord,
 } from '../types';
 import {
@@ -117,15 +120,6 @@ const ROOM_TYPES: RoomType[] = [
 
 const PAYMENT_KEYS = ['نقدي', 'FIB', 'Zaincash', 'Fastpay', 'Qcard', 'كروب / شركة'];
 
-function todayIso(): string {
-  return new Date().toISOString().slice(0, 10);
-}
-
-function firstDayOfMonthIso(): string {
-  const d = new Date();
-  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-01`;
-}
-
 export const AdminConsole: React.FC<Props> = ({
   appState,
   onStateUpdated,
@@ -161,6 +155,13 @@ export const AdminConsole: React.FC<Props> = ({
   );
   const [currAdminPass, setCurrAdminPass] = useState('');
   const [newAdminPass, setNewAdminPass] = useState('');
+  const [showTrustedBrowsers, setShowTrustedBrowsers] = useState(false);
+  const [trustedBrowsersLoading, setTrustedBrowsersLoading] = useState(false);
+  const [trustedBrowsersData, setTrustedBrowsersData] = useState<TrustedBrowsersResponse | null>(null);
+  const [revokeConfirmTarget, setRevokeConfirmTarget] = useState<{
+    deviceId: string | '__ALL__';
+    label: string;
+  } | null>(null);
 
   // Dedicated Financial Hub Modals
   const [showExpensesModal, setShowExpensesModal] = useState(false);
@@ -683,6 +684,50 @@ export const AdminConsole: React.FC<Props> = ({
       showAlert(
         t.updated,
         res.message ? trError(res.message) : t.adminPassUpdatedMsg,
+        'success'
+      );
+    } catch (err) {
+      showAlert(t.error, err instanceof Error ? trError(err.message) : t.errGenericOp, 'error');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const loadTrustedBrowsers = async () => {
+    setTrustedBrowsersLoading(true);
+    try {
+      const data = await api.getTrustedBrowsers();
+      setTrustedBrowsersData(data);
+    } catch (err) {
+      showAlert(t.error, err instanceof Error ? trError(err.message) : t.errGenericOp, 'error');
+    } finally {
+      setTrustedBrowsersLoading(false);
+    }
+  };
+
+  const handleToggleTrustedBrowsers = () => {
+    const next = !showTrustedBrowsers;
+    setShowTrustedBrowsers(next);
+    setRevokeConfirmTarget(null);
+    if (next) {
+      void loadTrustedBrowsers();
+    }
+  };
+
+  const handleConfirmRevokeBrowser = async () => {
+    if (!revokeConfirmTarget) return;
+    setBusy(true);
+    try {
+      const isAll = revokeConfirmTarget.deviceId === '__ALL__';
+      const next = isAll
+        ? await api.revokeAllTrustedBrowsers()
+        : await api.revokeTrustedBrowser(revokeConfirmTarget.deviceId);
+      setTrustedBrowsersData(next);
+      setRevokeConfirmTarget(null);
+      SoundFX.playOperation();
+      showAlert(
+        t.updated,
+        isAll ? t.adminTrustedBrowsersRevokeAllOk : t.adminTrustedBrowsersRevokeOk,
         'success'
       );
     } catch (err) {
@@ -1582,6 +1627,151 @@ export const AdminConsole: React.FC<Props> = ({
             >
               {t.adminUpdateAdminPassBtn}
             </button>
+
+            <div className="pt-2.5 border-t border-[var(--theme-border-soft)] space-y-2">
+              <div className="flex items-start justify-between gap-2">
+                <div className="min-w-0 space-y-0.5">
+                  <div className="flex items-center gap-1.5">
+                    <ShieldCheck className="w-3.5 h-3.5 text-[var(--theme-accent-primary)] shrink-0" />
+                    <span className="font-bold text-xs text-[var(--theme-text-main)]">
+                      {t.adminTrustedBrowsersTitle}
+                    </span>
+                  </div>
+                  <p className="text-[11px] font-semibold text-[var(--theme-text-muted)] leading-relaxed mb-0">
+                    {t.adminTrustedBrowsersHint}
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  disabled={busy}
+                  onClick={handleToggleTrustedBrowsers}
+                  className="px-2.5 py-1.5 rounded-lg border border-[var(--theme-border-soft)] text-[11px] font-bold text-[var(--theme-text-main)] shrink-0 cursor-pointer hover:bg-[var(--theme-bg-subtle)]"
+                >
+                  {showTrustedBrowsers ? t.adminTrustedBrowsersRefreshBtn : t.adminTrustedBrowsersShowBtn}
+                </button>
+              </div>
+
+              {showTrustedBrowsers && (
+                <div className="hotel-subtle-box p-2.5 space-y-2">
+                  {trustedBrowsersLoading ? (
+                    <p className="text-[11px] font-semibold text-[var(--theme-text-muted)] text-center mb-0">
+                      {t.adminTrustedBrowsersLoading}
+                    </p>
+                  ) : !trustedBrowsersData ? null : (
+                    <>
+                      <div className="flex items-center justify-between gap-2">
+                        <button
+                          type="button"
+                          disabled={busy || trustedBrowsersLoading}
+                          onClick={() => void loadTrustedBrowsers()}
+                          className="inline-flex items-center gap-1 text-[11px] font-bold text-[var(--theme-accent-primary)] cursor-pointer disabled:opacity-50"
+                        >
+                          <RotateCcw className="w-3 h-3" />
+                          <span>{t.adminTrustedBrowsersRefreshBtn}</span>
+                        </button>
+                        {trustedBrowsersData.canManage && trustedBrowsersData.browsers.length > 0 && (
+                          <button
+                            type="button"
+                            disabled={busy}
+                            onClick={() =>
+                              setRevokeConfirmTarget({
+                                deviceId: '__ALL__',
+                                label: t.adminTrustedBrowsersRevokeAllBtn,
+                              })
+                            }
+                            className="inline-flex items-center gap-1 text-[11px] font-bold text-rose-600 dark:text-rose-400 cursor-pointer disabled:opacity-50"
+                          >
+                            <Trash2 className="w-3 h-3" />
+                            <span>{t.adminTrustedBrowsersRevokeAllBtn}</span>
+                          </button>
+                        )}
+                      </div>
+
+                      {!trustedBrowsersData.canManage && (
+                        <p className="text-[11px] font-semibold text-amber-600 dark:text-amber-400 mb-0">
+                          {t.adminTrustedBrowsersOwnerOnly}
+                        </p>
+                      )}
+
+                      {trustedBrowsersData.browsers.length === 0 ? (
+                        <p className="text-[11px] font-semibold text-[var(--theme-text-muted)] text-center py-1 mb-0">
+                          {t.adminTrustedBrowsersEmpty}
+                        </p>
+                      ) : (
+                        <div className="space-y-1.5 max-h-48 overflow-y-auto">
+                          {trustedBrowsersData.browsers.map((b) => (
+                            <div
+                              key={b.deviceId}
+                              className="flex items-center justify-between gap-2 rounded-lg border border-[var(--theme-border-soft)] bg-[var(--theme-card-bg)] px-2.5 py-1.5 text-[11px]"
+                            >
+                              <div className="min-w-0">
+                                <div className="flex items-center gap-1.5 font-bold text-[var(--theme-text-main)] truncate">
+                                  <span className="truncate">{b.label}</span>
+                                  {b.isCurrent && (
+                                    <span className="text-[10px] font-bold text-[var(--theme-accent-primary)] shrink-0">
+                                      ({t.adminTrustedBrowsersCurrentBadge})
+                                    </span>
+                                  )}
+                                </div>
+                                <div className="text-[10px] font-semibold text-[var(--theme-text-muted)] truncate">
+                                  {b.accounts.map((a) => a.name).join('، ')} •{' '}
+                                  <span dir="ltr" className="font-mono-nums">
+                                    {new Date(b.lastVerifiedAt).toLocaleDateString()}
+                                  </span>
+                                </div>
+                              </div>
+                              {trustedBrowsersData.canManage && (
+                                <button
+                                  type="button"
+                                  disabled={busy}
+                                  onClick={() =>
+                                    setRevokeConfirmTarget({
+                                      deviceId: b.deviceId,
+                                      label: b.label,
+                                    })
+                                  }
+                                  className="px-2 py-1 rounded-md border border-rose-500/30 text-rose-600 dark:text-rose-400 text-[10px] font-bold shrink-0 cursor-pointer disabled:opacity-50"
+                                >
+                                  {t.adminTrustedBrowsersRevokeBtn}
+                                </button>
+                              )}
+                            </div>
+                          ))}
+                        </div>
+                      )}
+
+                      {revokeConfirmTarget && (
+                        <div className="rounded-lg border border-rose-500/40 bg-rose-500/10 p-2 space-y-2 text-[11px]">
+                          <p className="font-bold text-rose-700 dark:text-rose-300 mb-0">
+                            {revokeConfirmTarget.deviceId === '__ALL__'
+                              ? t.adminTrustedBrowsersRevokeAllConfirm
+                              : t.adminTrustedBrowsersRevokeConfirm}
+                          </p>
+                          <div className="flex items-center justify-end gap-2">
+                            <button
+                              type="button"
+                              disabled={busy}
+                              onClick={() => setRevokeConfirmTarget(null)}
+                              className="px-2.5 py-1 rounded-md border border-[var(--theme-border-soft)] text-[10px] font-bold cursor-pointer"
+                            >
+                              {t.cancel}
+                            </button>
+                            <button
+                              type="button"
+                              disabled={busy}
+                              onClick={() => void handleConfirmRevokeBrowser()}
+                              className="btn-grad-danger px-2.5 py-1 rounded-md text-[10px] font-bold"
+                            >
+                              {t.adminTrustedBrowsersRevokeBtn}
+                            </button>
+                          </div>
+                        </div>
+                      )}
+                    </>
+                  )}
+                </div>
+              )}
+            </div>
 
             <div className="pt-2.5 border-t border-[var(--theme-border-soft)] flex items-start justify-between gap-3">
               <div className="min-w-0 space-y-0.5">
